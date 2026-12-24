@@ -1,0 +1,26 @@
+[
+  {
+    "collected_at": "2026-12-24T06:43:39.002178Z",
+    "image_url": null,
+    "name": "테스트 수분크림",
+    "option_label": null,
+    "price_krw": 17000,
+    "product_id": "MOCK-P001",
+    "product_url": "https://example.com/oliveyoung/p1",
+    "rank": 1,
+    "source": "oliveyoung",
+    "source_url": "https://example.com/mock-ranking"
+  },
+  {
+    "collected_at": "2026-12-24T06:43:39.002178Z",
+    "image_url": null,
+    "name": "테스트 선크림",
+    "option_label": null,
+    "price_krw": 22000,
+    "product_id": "MOCK-P002",
+    "product_url": "https://example.com/oliveyoung/p2",
+    "rank": 2,
+    "source": "oliveyoung",
+    "source_url": "https://example.com/mock-ranking"
+  }
+]

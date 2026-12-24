@@ -1,0 +1,31 @@
+test_http_auth_live_block_and_t5_unauthorized (tests.test_api.ApiTest.test_http_auth_live_block_and_t5_unauthorized) ... ok
+test_analysis_approval_requires_selected_images (tests.test_contracts.ContractTest.test_analysis_approval_requires_selected_images) ... ok
+test_content_hash_canonical_dict (tests.test_contracts.ContractTest.test_content_hash_canonical_dict) ... ok
+test_product_aware_timestamp_and_distinct_source (tests.test_contracts.ContractTest.test_product_aware_timestamp_and_distinct_source) ... ok
+test_unapproved_feature_and_budget_block_video (tests.test_contracts.ContractTest.test_unapproved_feature_and_budget_block_video) ... ok
+test_checkpoint_survives_process_recreation (tests.test_workflow.RestartTest.test_checkpoint_survives_process_recreation) ... ok
+test_h2_change_product_clears_analysis (tests.test_workflow.WorkflowTest.test_h2_change_product_clears_analysis) ... ok
+test_h4_revision_goes_back_to_h3_and_new_video_id (tests.test_workflow.WorkflowTest.test_h4_revision_goes_back_to_h3_and_new_video_id) ... ok
+test_pending_decision_fail_closed (tests.test_workflow.WorkflowTest.test_pending_decision_fail_closed) ... ok
+test_reanalysis_invokes_adapter_with_feedback (tests.test_workflow.WorkflowTest.test_reanalysis_invokes_adapter_with_feedback) ... ok
+test_reselect_filters_candidate (tests.test_workflow.WorkflowTest.test_reselect_filters_candidate) ... ok
+test_slack_unknown_does_not_delete_prior_results (tests.test_workflow.WorkflowTest.test_slack_unknown_does_not_delete_prior_results) ... ok
+test_t1_four_interrupts_only_selected_and_no_premature_writes (tests.test_workflow.WorkflowTest.test_t1_four_interrupts_only_selected_and_no_premature_writes) ... ok
+test_t2_early_reject (tests.test_workflow.WorkflowTest.test_t2_early_reject) ... ok
+test_t2_late_reject_records_credits (tests.test_workflow.WorkflowTest.test_t2_late_reject_records_credits) ... ok
+test_t3_bad_analysis (tests.test_workflow.WorkflowTest.test_t3_bad_analysis) ... ok
+test_t3_invalid_image_does_not_consume_review (tests.test_workflow.WorkflowTest.test_t3_invalid_image_does_not_consume_review) ... ok
+test_t4_conflicting_request (tests.test_workflow.WorkflowTest.test_t4_conflicting_request) ... ok
+test_t4_dedup_request_and_cumulative_product_db (tests.test_workflow.WorkflowTest.test_t4_dedup_request_and_cumulative_product_db) ... ok
+test_t5_concurrent_same_approval (tests.test_workflow.WorkflowTest.test_t5_concurrent_same_approval) ... ok
+test_t5_same_approval_replay (tests.test_workflow.WorkflowTest.test_t5_same_approval_replay) ... ok
+test_t5_stale_hash (tests.test_workflow.WorkflowTest.test_t5_stale_hash) ... ok
+test_t6_drive_timeout_requery (tests.test_workflow.WorkflowTest.test_t6_drive_timeout_requery) ... ok
+test_t6_video_timeout_fail_closed (tests.test_workflow.WorkflowTest.test_t6_video_timeout_fail_closed) ... ok
+test_t7_partial_mock_compensation (tests.test_workflow.WorkflowTest.test_t7_partial_mock_compensation) ... ok
+test_t8_compensation_failure (tests.test_workflow.WorkflowTest.test_t8_compensation_failure) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 2.528s
+
+OK

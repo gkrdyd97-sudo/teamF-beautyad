@@ -1,0 +1,70 @@
+{
+  "job_id": "job-dacb8158aa8a4fa1aef65f9836fdd53e",
+  "operation_id": "job-dacb8158aa8a4fa1aef65f9836fdd53e:video:1",
+  "video_version": 1,
+  "approved_script": {
+    "script": {
+      "product_id": "MOCK-P001",
+      "version": 1,
+      "target": "테스트 사용자",
+      "hook": "테스트 수분크림",
+      "script": "테스트 수분크림. 용량 50mL",
+      "used_feature_ids": [
+        "F001"
+      ],
+      "scenes": [
+        {
+          "seconds": 8,
+          "description": "테스트 수분크림. 용량 50mL",
+          "video_prompt": "Mock clean product shot, version 1"
+        }
+      ],
+      "video_prompt": "Mock clean product shot, version 1",
+      "duration_seconds": 8,
+      "aspect_ratio": "9:16",
+      "reference_image_url": "https://example.com/mock/MOCK-P001.jpg",
+      "provider_model": "mock",
+      "cost_limit_krw": null,
+      "estimated_credits": 2,
+      "credit_limit": 2
+    },
+    "approval": {
+      "approval_id": "approval-58dd11b2714a49c9b76fa8be4d4a6032",
+      "job_id": "job-dacb8158aa8a4fa1aef65f9836fdd53e",
+      "review_id": "job-dacb8158aa8a4fa1aef65f9836fdd53e:script:3",
+      "request_id": "fixture-job-dacb8158aa8a4fa1aef65f9836fdd53e:script:3",
+      "stage": "script",
+      "action": "approve",
+      "target_hash": "c17156ae4e723766341840df2cbe6c02623f93f6308c92609826738d9fac453c",
+      "actor_id": "mock-fixture",
+      "created_at": "2026-12-24T06:43:39.063822Z"
+    }
+  },
+  "verified_features": [
+    {
+      "feature_id": "F001",
+      "product_id": "MOCK-P001",
+      "claim": "용량 50mL",
+      "evidence_ids": [
+        "E001"
+      ],
+      "approval_id": "approval-0cd6d5c9bdf44d6dae100dc854a63553",
+      "approved_by": "mock-fixture",
+      "approved_at": "2026-12-24T06:43:39.035788Z"
+    }
+  ],
+  "verified_images": [
+    {
+      "image_id": "IMG001",
+      "product_id": "MOCK-P001",
+      "image_url": "https://example.com/mock/MOCK-P001.jpg",
+      "evidence_ids": [
+        "E002"
+      ],
+      "approval_id": "approval-0cd6d5c9bdf44d6dae100dc854a63553",
+      "approved_by": "mock-fixture",
+      "approved_at": "2026-12-24T06:43:39.035788Z"
+    }
+  ],
+  "reference_image_url": "https://example.com/mock/MOCK-P001.jpg"
+}

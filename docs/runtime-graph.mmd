@@ -1,0 +1,82 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	collect(collect)
+	prepare_product(prepare_product)
+	hitl1(hitl1)
+	reselect(reselect)
+	select(select)
+	analyze(analyze)
+	hitl2(hitl2)
+	analysis_feedback(analysis_feedback)
+	verified(verified)
+	plan(plan)
+	hitl3(hitl3)
+	revise(revise)
+	approve_script(approve_script)
+	submit_video(submit_video)
+	poll_video(poll_video)
+	hitl4(hitl4)
+	reject(reject)
+	check_publish(check_publish)
+	drive(drive)
+	sheets(sheets)
+	slack(slack)
+	recover(recover)
+	finish(finish)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> collect;
+	analysis_feedback --> analyze;
+	analyze -. &nbsp;stop&nbsp; .-> __end__;
+	analyze -. &nbsp;next&nbsp; .-> hitl2;
+	approve_script -. &nbsp;stop&nbsp; .-> __end__;
+	approve_script -. &nbsp;next&nbsp; .-> submit_video;
+	check_publish --> drive;
+	collect -. &nbsp;stop&nbsp; .-> __end__;
+	collect -. &nbsp;next&nbsp; .-> prepare_product;
+	drive -. &nbsp;stop&nbsp; .-> __end__;
+	drive -.-> recover;
+	drive -. &nbsp;next&nbsp; .-> sheets;
+	hitl1 -. &nbsp;cancel&nbsp; .-> reject;
+	hitl1 -.-> reselect;
+	hitl1 -. &nbsp;approve&nbsp; .-> select;
+	hitl2 -. &nbsp;reanalyze&nbsp; .-> analysis_feedback;
+	hitl2 -. &nbsp;cancel&nbsp; .-> reject;
+	hitl2 -.-> reselect;
+	hitl2 -. &nbsp;approve&nbsp; .-> verified;
+	hitl3 -. &nbsp;approve&nbsp; .-> approve_script;
+	hitl3 -. &nbsp;cancel&nbsp; .-> reject;
+	hitl3 -.-> revise;
+	hitl4 -. &nbsp;approve&nbsp; .-> check_publish;
+	hitl4 -. &nbsp;cancel&nbsp; .-> reject;
+	hitl4 -.-> revise;
+	plan -. &nbsp;stop&nbsp; .-> __end__;
+	plan -. &nbsp;next&nbsp; .-> hitl3;
+	poll_video -. &nbsp;stop&nbsp; .-> __end__;
+	poll_video -. &nbsp;review&nbsp; .-> hitl4;
+	prepare_product --> hitl1;
+	reselect -. &nbsp;stop&nbsp; .-> __end__;
+	reselect -. &nbsp;next&nbsp; .-> prepare_product;
+	revise -. &nbsp;stop&nbsp; .-> __end__;
+	revise -. &nbsp;next&nbsp; .-> plan;
+	select --> analyze;
+	sheets -. &nbsp;stop&nbsp; .-> __end__;
+	sheets -.-> recover;
+	sheets -. &nbsp;next&nbsp; .-> slack;
+	slack -. &nbsp;stop&nbsp; .-> __end__;
+	slack -. &nbsp;next&nbsp; .-> finish;
+	slack -.-> recover;
+	submit_video -. &nbsp;stop&nbsp; .-> __end__;
+	submit_video -. &nbsp;next&nbsp; .-> poll_video;
+	verified --> plan;
+	finish --> __end__;
+	recover --> __end__;
+	reject --> __end__;
+	poll_video -. &nbsp;poll&nbsp; .-> poll_video;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

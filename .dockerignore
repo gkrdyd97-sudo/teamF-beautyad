@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+.env.*
+*.db
+*.db-*
+credentials*.json
+secrets
+artifacts
+__pycache__
+*.pyc
+*.mp4

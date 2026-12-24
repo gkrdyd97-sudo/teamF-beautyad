@@ -1,0 +1,58 @@
+{
+  "detail": {
+    "product": {
+      "source": "oliveyoung",
+      "product_id": "MOCK-P001",
+      "rank": 1,
+      "name": "테스트 수분크림",
+      "price_krw": 17000,
+      "product_url": "https://example.com/oliveyoung/p1",
+      "image_url": null,
+      "source_url": "https://example.com/mock-ranking",
+      "collected_at": "2026-12-24T06:43:39.002178Z",
+      "option_label": null
+    },
+    "evidence": [
+      {
+        "evidence_id": "E001",
+        "source_url": "https://example.com/oliveyoung/p1",
+        "source_type": "text",
+        "excerpt": "용량 50mL",
+        "locator": "Mock 상세 정보",
+        "captured_at": "2026-12-24T06:43:39.021751Z",
+        "asset_ref": null
+      },
+      {
+        "evidence_id": "E002",
+        "source_url": "https://example.com/oliveyoung/p1",
+        "source_type": "image",
+        "excerpt": "가상의 테스트 이미지",
+        "locator": "Mock 상품 이미지",
+        "captured_at": "2026-12-24T06:43:39.021751Z",
+        "asset_ref": null
+      }
+    ],
+    "images": [
+      {
+        "image_id": "IMG001",
+        "product_id": "MOCK-P001",
+        "image_url": "https://example.com/mock/MOCK-P001.jpg",
+        "evidence_ids": [
+          "E002"
+        ]
+      }
+    ]
+  },
+  "features": [
+    {
+      "feature_id": "F001",
+      "product_id": "MOCK-P001",
+      "claim": "용량 50mL",
+      "evidence_ids": [
+        "E001"
+      ]
+    }
+  ],
+  "ad_fit_score": 80.0,
+  "reason": "가상 상품 데이터"
+}

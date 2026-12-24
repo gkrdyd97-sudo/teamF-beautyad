@@ -1,0 +1,3 @@
+Mock CLI smoke tests
+sheets_fail: FINAL: COMPENSATED
+compensation_fail: FINAL: MANUAL_REQUIRED

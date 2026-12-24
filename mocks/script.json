@@ -1,0 +1,25 @@
+{
+  "product_id": "MOCK-P001",
+  "version": 1,
+  "target": "테스트 사용자",
+  "hook": "테스트 수분크림",
+  "script": "테스트 수분크림. 용량 50mL",
+  "used_feature_ids": [
+    "F001"
+  ],
+  "scenes": [
+    {
+      "seconds": 8,
+      "description": "테스트 수분크림. 용량 50mL",
+      "video_prompt": "Mock clean product shot, version 1"
+    }
+  ],
+  "video_prompt": "Mock clean product shot, version 1",
+  "duration_seconds": 8,
+  "aspect_ratio": "9:16",
+  "reference_image_url": "https://example.com/mock/MOCK-P001.jpg",
+  "provider_model": "mock",
+  "cost_limit_krw": null,
+  "estimated_credits": 2,
+  "credit_limit": 2
+}

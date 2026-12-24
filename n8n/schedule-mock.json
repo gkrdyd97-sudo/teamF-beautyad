@@ -1,0 +1,24 @@
+{
+  "name": "WF01 Beauty AX weekday-independent daily mock trigger",
+  "nodes": [
+    {
+      "parameters": {"rule": {"interval": [{"field": "cronExpression", "expression": "0 13 * * *"}]}},
+      "id": "27e94f5f-6721-4be1-ae8e-f4359c958c07", "name": "Daily 13:00 KST",
+      "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2, "position": [0,0]
+    },
+    {
+      "parameters": {
+        "method": "POST", "url": "http://api:8000/jobs",
+        "authentication": "genericCredentialType", "genericAuthType": "httpHeaderAuth",
+        "sendBody": true, "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({request_id: 'beauty-oliveyoung-' + $now.setZone('Asia/Seoul').toFormat('yyyy-MM-dd') + '-1300', source: 'oliveyoung', limit: 20, mode: 'mock'}) }}",
+        "options": {"timeout": 30000}
+      },
+      "id": "8cb8e0a2-7624-4cc8-9f54-5c8fe373271c", "name": "Create job (mock)",
+      "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [260,0]
+    }
+  ],
+  "connections": {"Daily 13:00 KST": {"main": [[{"node": "Create job (mock)", "type": "main", "index": 0}]]}},
+  "settings": {"timezone": "Asia/Seoul", "executionOrder": "v1"},
+  "active": false
+}

@@ -1,0 +1,10 @@
+{
+  "operation_id": "job-dacb8158aa8a4fa1aef65f9836fdd53e:video:1",
+  "video_version": 1,
+  "provider_task_id": "mock-job-dacb8158aa8a4fa1aef65f9836fdd53e:video:1",
+  "status": "COMPLETED",
+  "artifact_ref": "mock://job-dacb8158aa8a4fa1aef65f9836fdd53e:video:1.mp4",
+  "video_sha256": "d6782e31a6dbddd0d552fa01465b8d6e1619086f3d98faba87ce874d0d6c4b96",
+  "error_code": null,
+  "used_credits": 2
+}

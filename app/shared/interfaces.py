@@ -1,0 +1,39 @@
+"""공통 함수 계약: 각 팀원이 해당 구현체를 작성한다. 호출/승인은 C 담당."""
+from typing import Protocol, Literal
+from .schemas import Product, Candidate, VerifiedFeature, VerifiedImage, AdScript, VideoRequest, VideoResult
+
+Source = Literal["oliveyoung", "coupang"]
+
+class CollectionService(Protocol):
+    def collect_products(self, source: Source, source_url: str, limit: int) -> list[Product]:
+        """랭킹 메타데이터만 반환한다. 상세 분석·DB 변경·승인 없음."""
+        ...
+    def analyze_product(self, product: Product, *, feedback: str = "") -> Candidate:
+        """HITL 1 이후 선택 상품만 분석. 원문 근거와 이미지 포함."""
+        ...
+
+class CreativeService(Protocol):
+    def generate_script(self, product: Product, verified: list[VerifiedFeature],
+                        *, verified_images: list[VerifiedImage], version: int,
+                        feedback: str = "", previous: AdScript | None = None) -> AdScript:
+        """HITL 2 승인 데이터만 사용. 영상 생성 호출 금지."""
+        ...
+
+class VideoService(Protocol):
+    def submit_video(self, request: VideoRequest) -> VideoResult:
+        """HITL 3 이후. 동일 operation_id 중복 요청 방지 필수."""
+        ...
+    def get_video_status(self, operation_id: str, provider_task_id: str, video_version: int) -> VideoResult:
+        """조회 전용. 새 영상을 생성하지 않는다."""
+        ...
+
+class PublicationService(Protocol):
+    def upload_drive(self, operation_id: str, video: VideoResult) -> dict: ...
+    def verify_drive(self, operation_id: str) -> dict | None: ...
+    def write_sheet(self, operation_id: str, data: dict) -> dict: ...
+    def verify_sheet(self, operation_id: str) -> dict | None: ...
+    def notify_slack(self, operation_id: str, data: dict) -> dict: ...
+    def verify_slack(self, operation_id: str) -> dict | None: ...
+    def compensate(self, operation_id: str) -> bool:
+        """이 작업이 만든 객체만 정리. 결과 재조회로 확인."""
+        ...

@@ -1,0 +1,46 @@
+# Docker 동작은 이 작업 환경에서 실행 검증하지 못함.
+# API는 여전히 Mock 전용이며 PostgreSQL은 C의 후속 전환용.
+services:
+  api:
+    build: .
+    environment:
+      LOCAL_TRIGGER_TOKEN: ${LOCAL_TRIGGER_TOKEN:?set in .env}
+      LOCAL_APPROVER_TOKEN: ${LOCAL_APPROVER_TOKEN:?set in .env}
+      LOCAL_APPROVER_ID: ${LOCAL_APPROVER_ID:-local-reviewer}
+      WORKFLOW_DB_PATH: /app/data/workflow.db
+      CHECKPOINT_DB_PATH: /app/data/checkpoints.db
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - api_data:/app/data
+  n8n:
+    image: ${N8N_IMAGE:?set in .env}
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      TZ: Asia/Seoul
+      GENERIC_TIMEZONE: Asia/Seoul
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set in .env}
+    volumes:
+      - n8n_data:/home/node/.n8n
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/001_business_schema.sql:/docker-entrypoint-initdb.d/001_business_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  api_data:
+  n8n_data:
+  postgres_data:
