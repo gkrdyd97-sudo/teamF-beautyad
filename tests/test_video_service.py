@@ -1,0 +1,173 @@
+"""B: HiggsfieldVideo(MCP) 단위 테스트. httpx.MockTransport로 외부 호출·과금 없이 검증한다."""
+import hashlib
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+
+from app.shared.contracts import content_hash
+from app.shared.schemas import (AdScript, ApprovalRecord, ApprovedScript, Scene, VerifiedFeature,
+                                VerifiedImage, VideoRequest)
+from app.video.service import HiggsfieldMcp, HiggsfieldVideo
+
+NOW = datetime(2026, 12, 26, tzinfo=timezone.utc)
+IMG = "https://example.com/tint.jpg"
+APPROVED = dict(approval_id="ap-1", approved_by="reviewer", approved_at=NOW)
+
+
+def make_request(model="kling4_0", duration=20):
+    scenes = [Scene(seconds=duration, description="컷", video_prompt="Close-up of glossy lips")]
+    script = AdScript(product_id="TINT-1", version=1, target="20대", hook="훅", script="대본",
+                      used_feature_ids=["F1"], scenes=scenes, video_prompt="[0-20s] Close-up of glossy lips",
+                      duration_seconds=duration, aspect_ratio="9:16", reference_image_url=IMG,
+                      provider_model=model, estimated_credits=60, credit_limit=60)
+    approval = ApprovalRecord(approval_id="ap-3", job_id="job-1", review_id="rv-3", request_id="rq-3",
+                              stage="script", action="approve", target_hash=content_hash(script),
+                              actor_id="reviewer", created_at=NOW)
+    return VideoRequest(job_id="job-1", operation_id="job-1:video:1", video_version=1,
+                        approved_script=ApprovedScript(script=script, approval=approval),
+                        verified_features=[VerifiedFeature(feature_id="F1", product_id="TINT-1", claim="발색",
+                                                           evidence_ids=["E1"], **APPROVED)],
+                        verified_images=[VerifiedImage(image_id="IMG1", product_id="TINT-1", image_url=IMG,
+                                                       **APPROVED)],
+                        reference_image_url=IMG)
+
+
+def tool_reply(data, sse=False, error=False):
+    def build(req):
+        body = {"jsonrpc": "2.0", "id": json.loads(req.content)["id"],
+                "result": {"isError": error, "content": [{"type": "text", "text": json.dumps(data)}]}}
+        if sse:
+            return httpx.Response(200, text=f"event: message\ndata: {json.dumps(body)}\n\n",
+                                  headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=body)
+    return build
+
+
+class FakeServer:
+    """initialize/initialized에는 자동 응답하고, tools/call과 GET에는 준비한 응답을 순서대로 준다."""
+
+    def __init__(self, *replies):
+        self.replies, self.calls, self.downloads = list(replies), [], []
+
+    def __call__(self, req):
+        if req.method == "GET":
+            self.downloads.append(req)
+            return self.replies.pop(0)
+        msg = json.loads(req.content)
+        if msg["method"] == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {}},
+                                  headers={"mcp-session-id": "sess-1"})
+        if msg["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        self.calls.append(req)
+        item = self.replies.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item(req) if callable(item) else item
+
+
+class VideoServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def svc(self, *replies):
+        server = FakeServer(*replies)
+        client = httpx.Client(transport=httpx.MockTransport(server))
+        mcp = HiggsfieldMcp(client, token="test-token")
+        return HiggsfieldVideo(mcp, download_dir=self.tmp.name), server
+
+    def test_submit_calls_generate_video_with_approved_prompt(self):
+        svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))
+        result = svc.submit_video(make_request())
+        self.assertEqual((result.status, result.provider_task_id), ("PROCESSING", "job-hf-1"))
+        req = server.calls[0]
+        self.assertEqual(req.headers["Authorization"], "Bearer test-token")
+        self.assertEqual(req.headers["Mcp-Session-Id"], "sess-1")
+        params = json.loads(req.content)["params"]
+        self.assertEqual(params["name"], "generate_video")
+        self.assertEqual(params["arguments"]["params"], {
+            "model": "kling4_0", "prompt": "[0-20s] Close-up of glossy lips", "duration": 20,
+            "aspect_ratio": "9:16", "mode": "image-to-video", "resolution": "720p",
+            "medias": [{"role": "start_image", "value": IMG}]})
+
+    def test_sse_response_is_parsed(self):
+        svc, _ = self.svc(tool_reply({"results": [{"id": "job-hf-2"}]}, sse=True))
+        self.assertEqual(svc.submit_video(make_request()).provider_task_id, "job-hf-2")
+
+    def test_same_operation_is_not_sent_twice(self):
+        svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))
+        svc.submit_video(make_request())
+        self.assertEqual(svc.submit_video(make_request()).provider_task_id, "job-hf-1")
+        self.assertEqual(len(server.calls), 1)
+
+    def test_timeout_is_unknown_and_never_retried(self):
+        svc, server = self.svc(httpx.ReadTimeout("timeout"))
+        result = svc.submit_video(make_request())
+        self.assertEqual((result.status, result.provider_task_id, result.error_code),
+                         ("UNKNOWN", None, "SUBMISSION_UNKNOWN"))
+        self.assertEqual(len(server.calls), 1)
+
+    def test_auth_rejection_is_failed(self):
+        svc, _ = self.svc(httpx.Response(401))
+        result = svc.submit_video(make_request())
+        self.assertEqual((result.status, result.error_code), ("FAILED", "SUBMIT_REJECTED_AUTH_401"))
+
+    def test_tool_error_or_bad_output_is_unknown(self):
+        svc, _ = self.svc(tool_reply({"message": "x"}, error=True))
+        self.assertEqual(svc.submit_video(make_request()).status, "UNKNOWN")
+        svc, _ = self.svc(tool_reply({"results": []}))
+        self.assertEqual(svc.submit_video(make_request()).status, "UNKNOWN")
+
+    def test_rejects_unsupported_model_or_duration_before_any_call(self):
+        svc, server = self.svc()
+        with self.assertRaisesRegex(ValueError, "지원하지 않는"):
+            svc.submit_video(make_request(model="seedance_2_0"))
+        with self.assertRaisesRegex(ValueError, "길이 범위"):
+            svc.submit_video(make_request(duration=31))
+        self.assertEqual(server.calls, [])
+
+    def test_status_mapping(self):
+        svc, server = self.svc(tool_reply({"job": {"id": "job-hf-1", "status": "in_progress"}}),
+                               tool_reply({"job": {"id": "job-hf-1", "status": "nsfw"}}),
+                               tool_reply({"job": {"id": "other", "status": "completed"}}))
+        self.assertEqual(svc.get_video_status("op", "job-hf-1", 1).status, "PROCESSING")
+        failed = svc.get_video_status("op", "job-hf-1", 1)
+        self.assertEqual((failed.status, failed.error_code), ("FAILED", "PROVIDER_NSFW"))
+        mismatch = svc.get_video_status("op", "job-hf-1", 1)
+        self.assertEqual((mismatch.status, mismatch.error_code), ("UNKNOWN", "STATUS_ID_MISMATCH"))
+        self.assertEqual(json.loads(server.calls[0].content)["params"],
+                         {"name": "job_status", "arguments": {"jobId": "job-hf-1"}})
+
+    def test_completed_downloads_and_hashes(self):
+        video = b"fake-mp4-bytes"
+        svc, server = self.svc(
+            tool_reply({"results": [{"id": "job-hf-1"}]}),
+            tool_reply({"generation": {"id": "job-hf-1", "status": "completed",
+                                       "results": {"rawUrl": "https://cdn.example.com/v.mp4"}}}),
+            httpx.Response(200, content=video))
+        svc.submit_video(make_request())
+        result = svc.get_video_status("job-1:video:1", "job-hf-1", 1)
+        self.assertEqual(result.status, "COMPLETED")
+        self.assertEqual(result.video_sha256, hashlib.sha256(video).hexdigest())
+        self.assertEqual(Path(result.artifact_ref).read_bytes(), video)
+        self.assertEqual(result.used_credits, 60)
+        self.assertNotIn("Authorization", server.downloads[0].headers)
+
+    def test_status_errors_become_unknown(self):
+        svc, _ = self.svc(httpx.Response(503), httpx.Response(503))
+        result = svc.get_video_status("op", "job-hf-1", 1)
+        self.assertEqual((result.status, result.error_code), ("UNKNOWN", "STATUS_UNAVAILABLE"))
+
+    def test_missing_token_fails_closed(self):
+        mcp = HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))), token="")
+        with self.assertRaisesRegex(RuntimeError, "HIGGSFIELD_MCP_TOKEN"):
+            mcp._headers()
+
+
+if __name__ == "__main__":
+    unittest.main()

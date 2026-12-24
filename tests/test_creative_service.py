@@ -1,0 +1,132 @@
+"""B: BeautyCreative 단위 테스트. 외부 LLM 호출 없이 가짜 함수로 검증한다."""
+import copy
+import json
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.creative.service import BeautyCreative, validate_plan
+from app.shared.contracts import validate_script_features, validate_script_images
+from app.shared.schemas import Product, VerifiedFeature, VerifiedImage
+
+NOW = datetime(2026, 12, 26, tzinfo=timezone.utc)
+PRODUCT = Product(source="oliveyoung", product_id="TINT-1", rank=1, name="워터 글로우 틴트",
+                  product_url="https://example.com/p/tint-1", source_url="https://example.com/rank",
+                  collected_at=NOW)
+APPROVED = dict(approval_id="ap-1", approved_by="reviewer", approved_at=NOW)
+FEATURES = [VerifiedFeature(feature_id=f, product_id="TINT-1", claim=c, evidence_ids=["E1"], **APPROVED)
+            for f, c in [("F1", "물처럼 가벼운 워터 제형"), ("F2", "입술에 맑게 물드는 발색"), ("F3", "촉촉한 광택 마무리")]]
+IMAGES = [VerifiedImage(image_id="IMG1", product_id="TINT-1", image_url="https://example.com/tint.jpg",
+                        evidence_ids=["E2"], **APPROVED)]
+
+PLAN = {
+    "target": "20대 여성, 데일리 메이크업",
+    "hook": "물처럼 가벼운 틴트, 본 적 있어요?",
+    "hero_feature_id": "F2",
+    "used_feature_ids": ["F2", "F1", "F3"],
+    "scenes": [
+        {"seconds": 3, "description": "제형 훅", "narration": "물처럼 가벼운 틴트, 본 적 있어요?",
+         "subtitle": "물처럼 가볍게", "video_prompt": "Extreme macro close-up of a clear coral drop falling from the applicator tip."},
+        {"seconds": 5, "description": "모델 소개", "narration": "입술에 맑게 물드는 코랄 컬러",
+         "subtitle": "맑게 물드는 발색", "video_prompt": "Medium close-up, the woman holds the tint near her lips and smiles softly."},
+        {"seconds": 5, "description": "바르는 장면", "narration": "가운데 톡, 손끝으로 펴면 자연스러운 그라데이션",
+         "subtitle": "톡, 펴 바르기", "video_prompt": "Close-up of the lips, one tap of the applicator, then a fingertip pats the color outward."},
+        {"seconds": 4, "description": "광택 마무리", "narration": "촉촉한 광택까지 그대로",
+         "subtitle": "촉촉한 광택 마무리", "video_prompt": "Three-quarter profile, soft light glides across glossy coral lips."},
+        {"seconds": 3, "description": "제품컷", "narration": "워터 글로우 틴트",
+         "subtitle": "워터 글로우 틴트", "video_prompt": "The tint bottle on a shallow water surface, slow orbit, label unchanged."},
+    ],
+}
+
+
+class FakeLlm:
+    def __init__(self, *plans):
+        self.plans, self.calls = list(plans), []
+
+    def __call__(self, system, user):
+        self.calls.append((system, user))
+        return copy.deepcopy(self.plans.pop(0))
+
+
+class CreativeServiceTest(unittest.TestCase):
+    def make(self, *plans, **kw):
+        llm = FakeLlm(*plans)
+        opts = {"duration": 20, "scene_count": 5, "credit_limit": 60, **kw}
+        return BeautyCreative(llm, **opts), llm
+
+    def test_valid_plan_becomes_contract_script(self):
+        svc, llm = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertEqual((script.product_id, script.version, script.duration_seconds), ("TINT-1", 1, 20))
+        self.assertEqual(sum(s.seconds for s in script.scenes), 20)
+        self.assertEqual(str(script.reference_image_url), "https://example.com/tint.jpg")
+        self.assertIn("[0-3s]", script.video_prompt)
+        self.assertIn("[17-20s]", script.video_prompt)
+        self.assertLessEqual(script.estimated_credits, script.credit_limit)
+        validate_script_features(script, FEATURES)
+        validate_script_images(script, IMAGES)
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_input_sends_only_approved_claims(self):
+        svc, llm = self.make(PLAN)
+        svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1, feedback="더 밝게")
+        payload = json.loads(llm.calls[0][1])
+        self.assertEqual([f["feature_id"] for f in payload["verified_features"]], ["F1", "F2", "F3"])
+        self.assertEqual(payload["revision_feedback"], "더 밝게")
+
+    def test_retries_once_with_errors_then_succeeds(self):
+        bad = copy.deepcopy(PLAN)
+        bad["scenes"][1]["narration"] = "입술 각질 개선, 제가 써봤는데 최고예요"
+        svc, llm = self.make(bad, PLAN)
+        svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=2)
+        self.assertEqual(len(llm.calls), 2)
+        self.assertIn("금지 표현", llm.calls[1][1])
+
+    def test_raises_after_max_attempts(self):
+        bad = copy.deepcopy(PLAN)
+        bad["used_feature_ids"] = ["F2", "F999"]
+        svc, _ = self.make(bad, bad)
+        with self.assertRaisesRegex(ValueError, "승인되지 않은 특징"):
+            svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+
+    def test_validation_rules(self):
+        def errs(mutate):
+            plan = copy.deepcopy(PLAN)
+            mutate(plan)
+            return " ".join(validate_plan(plan, FEATURES, duration=20, scene_count=5))
+        self.assertEqual(errs(lambda p: None), "")
+        self.assertIn("합계", errs(lambda p: p["scenes"][0].update(seconds=4)))
+        self.assertIn("3초 이상", errs(lambda p: p["scenes"][0].update(seconds=2)))
+        self.assertIn("한글", errs(lambda p: p["scenes"][0].update(video_prompt="보습 효과 클로즈업")))
+        self.assertIn("인증 근거", errs(lambda p: p["scenes"][1].update(subtitle="미백 틴트")))
+        self.assertIn("컷 수", errs(lambda p: p["scenes"].pop()))
+        self.assertIn("대표 효능", errs(lambda p: p.update(hero_feature_id="F9")))
+
+    def test_rejects_missing_inputs_and_credit_over_limit(self):
+        svc, llm = self.make(PLAN)
+        with self.assertRaisesRegex(ValueError, "승인 이미지"):
+            svc.generate_script(PRODUCT, FEATURES, verified_images=[], version=1)
+        svc, llm = self.make(PLAN, credit_limit=10)
+        with self.assertRaisesRegex(ValueError, "한도"):
+            svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertEqual(llm.calls, [])
+
+    def test_defaults_match_kling4_single_request(self):
+        svc = BeautyCreative(FakeLlm())
+        self.assertEqual((svc.duration, svc.scene_count, svc.provider_model), (20, 5, "kling4_0"))
+        self.assertEqual((svc.credits_per_second, svc.credit_limit), (2.5, 50))
+
+    def test_mock_fixture_bundle_works(self):
+        bundle = json.loads(Path("mocks/verified_bundle.json").read_text(encoding="utf-8"))
+        product = Product.model_validate(bundle["selected_product"])
+        feats = [VerifiedFeature.model_validate(f) for f in bundle["verified_features"]]
+        imgs = [VerifiedImage.model_validate(i) for i in bundle["verified_images"]]
+        plan = copy.deepcopy(PLAN)
+        plan.update(hero_feature_id="F001", used_feature_ids=["F001"])
+        svc, _ = self.make(plan)
+        script = svc.generate_script(product, feats, verified_images=imgs, version=1)
+        self.assertEqual(script.used_feature_ids, ["F001"])
+
+
+if __name__ == "__main__":
+    unittest.main()
