@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from app.shared.schemas import AdScript, Product, Scene, VerifiedFeature, VerifiedImage
+from app.video.service import check_production
 
 LlmFn = Callable[[str, str], dict[str, Any]]
 
@@ -159,6 +160,8 @@ class BeautyCreative:
             raise ValueError("해당 상품의 승인 특징 없음")
         if not images:
             raise ValueError("해당 상품의 승인 이미지 없음")
+        # 3단계: HITL 3 전에 제작 조건(모델·길이·비율)과 예상 비용을 먼저 확인한다.
+        check_production(self.provider_model, self.duration, self.aspect_ratio)
         estimated = math.ceil(self.duration * self.credits_per_second)
         if estimated > self.credit_limit:
             raise ValueError(f"예상 크레딧 {estimated}가 한도 {self.credit_limit} 초과")

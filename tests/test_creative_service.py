@@ -116,6 +116,14 @@ class CreativeServiceTest(unittest.TestCase):
         self.assertEqual((svc.duration, svc.scene_count, svc.provider_model), (20, 5, "kling4_0"))
         self.assertEqual((svc.credits_per_second, svc.credit_limit), (2.5, 50))
 
+    def test_production_conditions_checked_before_llm(self):
+        for kw in ({"provider_model": "seedance_2_0"}, {"duration": 31, "scene_count": 5},
+                   {"aspect_ratio": "4:5"}):
+            svc, llm = self.make(PLAN, **kw)
+            with self.assertRaises(ValueError):
+                svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+            self.assertEqual(llm.calls, [])
+
     def test_mock_fixture_bundle_works(self):
         bundle = json.loads(Path("mocks/verified_bundle.json").read_text(encoding="utf-8"))
         product = Product.model_validate(bundle["selected_product"])

@@ -138,6 +138,7 @@ class VideoServiceTest(unittest.TestCase):
         self.assertEqual(svc.get_video_status("op", "job-hf-1", 1).status, "PROCESSING")
         failed = svc.get_video_status("op", "job-hf-1", 1)
         self.assertEqual((failed.status, failed.error_code), ("FAILED", "PROVIDER_NSFW"))
+        self.assertIsNone(failed.used_credits)  # 환급을 가정하지 않음: 비용은 모름
         mismatch = svc.get_video_status("op", "job-hf-1", 1)
         self.assertEqual((mismatch.status, mismatch.error_code), ("UNKNOWN", "STATUS_ID_MISMATCH"))
         self.assertEqual(json.loads(server.calls[0].content)["params"],
@@ -157,6 +158,20 @@ class VideoServiceTest(unittest.TestCase):
         self.assertEqual(Path(result.artifact_ref).read_bytes(), video)
         self.assertEqual(result.used_credits, 60)
         self.assertNotIn("Authorization", server.downloads[0].headers)
+
+    def test_discard_artifact_only_inside_download_dir(self):
+        svc, _ = self.svc()
+        mine = Path(self.tmp.name) / "job-1_video_1.mp4"
+        mine.write_bytes(b"x")
+        self.assertTrue(svc.discard_artifact(str(mine)))
+        self.assertFalse(mine.exists())
+        self.assertFalse(svc.discard_artifact(str(mine)))
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as other:
+            pass
+        self.addCleanup(Path(other.name).unlink, missing_ok=True)
+        with self.assertRaisesRegex(ValueError, "임시 영상이 아님"):
+            svc.discard_artifact(other.name)
+        self.assertTrue(Path(other.name).exists())
 
     def test_status_errors_become_unknown(self):
         svc, _ = self.svc(httpx.Response(503), httpx.Response(503))

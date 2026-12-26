@@ -35,6 +35,17 @@ DONE = {"completed", "succeeded"}
 MAX_VIDEO_BYTES = 300 * 1024 * 1024
 
 
+def check_production(provider_model: str | None, duration: int, aspect_ratio: str) -> None:
+    """제작 조건 검사. 3단계(HITL 3 전)와 제출 직전에 같은 기준으로 쓴다."""
+    if provider_model not in MODELS:
+        raise ValueError(f"지원하지 않는 영상 모델: {provider_model}")
+    low, high, _ = MODELS[provider_model]
+    if not low <= duration <= high:
+        raise ValueError(f"{provider_model} 길이 범위 {low}~{high}초 (요청 {duration}초)")
+    if aspect_ratio not in ASPECT_RATIOS:
+        raise ValueError(f"지원하지 않는 화면 비율: {aspect_ratio}")
+
+
 class McpError(RuntimeError):
     pass
 
@@ -123,13 +134,8 @@ class HiggsfieldVideo:
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
-        if script.provider_model not in MODELS:
-            raise ValueError(f"지원하지 않는 영상 모델: {script.provider_model}")
-        low, high, fixed = MODELS[script.provider_model]
-        if not low <= script.duration_seconds <= high:
-            raise ValueError(f"{script.provider_model} 길이 범위 {low}~{high}초 (요청 {script.duration_seconds}초)")
-        if script.aspect_ratio not in ASPECT_RATIOS:
-            raise ValueError(f"지원하지 않는 화면 비율: {script.aspect_ratio}")
+        check_production(script.provider_model, script.duration_seconds, script.aspect_ratio)
+        fixed = MODELS[script.provider_model][2]
         if request.reference_image_url is None:
             raise ValueError("image-to-video에는 승인된 첫 장면 이미지 필요")
         return {"model": script.provider_model, "prompt": script.video_prompt,
@@ -187,7 +193,8 @@ class HiggsfieldVideo:
         if status in RUNNING:
             return result("PROCESSING", used_credits=0)
         if status in FAILED:
-            return result("FAILED", error_code=f"PROVIDER_{status.upper()}", used_credits=0)
+            # 확정 실패: 원인 기록. 환급을 가정하지 않으므로 비용은 0이 아니라 '모름'(None)으로 둔다.
+            return result("FAILED", error_code=f"PROVIDER_{status.upper()}")
         if status not in DONE:
             return result("UNKNOWN", error_code="STATUS_UNRECOGNIZED")
         results = item.get("results") or {}
@@ -200,6 +207,17 @@ class HiggsfieldVideo:
             return result("UNKNOWN", error_code="DOWNLOAD_FAILED")
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,
                       used_credits=self._estimated.get(operation_id))
+
+    def discard_artifact(self, artifact_ref: str) -> bool:
+        """HITL 4 거절 시 임시 영상 정리. 이 서비스의 임시 폴더 안 파일만 지운다. 비용 기록은 C가 유지."""
+        path = Path(artifact_ref).resolve()
+        root = self.download_dir.resolve()
+        if root not in path.parents or path.suffix != ".mp4":
+            raise ValueError("이 작업의 임시 영상이 아님")
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
 
     def _download(self, operation_id: str, url: str) -> tuple[Path, str]:
         self.download_dir.mkdir(parents=True, exist_ok=True)

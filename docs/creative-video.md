@@ -9,6 +9,32 @@
 
 Mock(`mock.py`)과 공통 계약은 바꾸지 않았다.
 
+## 전체 업무 흐름 3·4단계와의 대응
+
+**3단계 AI 광고 기획** (HITL 2 승인 → HITL 3)
+
+| 흐름 단계 | 담당 | 구현 |
+|---|---|---|
+| Verified Features·Images 확정 | C | `verify_analysis_selection` (공통) |
+| AI 광고 기획 및 영상 프롬프트 생성 | B | `generate_script` |
+| Schema 및 승인 특징·이미지 검증 | B·C | B: `validate_plan` / C: `validate_script_features`·`validate_script_images` |
+| 제작 조건 및 예상 비용 확인 | B | `check_production`(모델·길이·비율), `estimated_credits` ≤ `credit_limit` — LLM 호출 전에 검사 |
+| HITL 3 수정 | C → B | `feedback`, `previous`를 넣어 `generate_script` 재호출 |
+
+**4단계 AI 광고 영상 제작** (HITL 3 승인 → HITL 4)
+
+| 흐름 단계 | 담당 | 구현 |
+|---|---|---|
+| Higgsfield 영상 생성 요청 | B | `submit_video` (제출 직전 `check_production` 재확인) |
+| 영상 요청 ID 저장 | C | `provider_task_id`를 operation 장부에 기록 |
+| 생성 상태 조회 | B | `get_video_status` (조회 전용) |
+| 진행 중·한도 내 → 대기 후 재조회 | C | `PROCESSING`, 조회 횟수 한도는 C 그래프 |
+| 결과 불명확 → MANUAL_REQUIRED | B → C | `UNKNOWN` + `error_code` (`SUBMISSION_UNKNOWN`, `STATUS_UNAVAILABLE` 등) |
+| 확정 실패 → 실패 원인·사용 비용 기록 → FAILED | B → C | `FAILED` + `error_code`. 환급을 가정하지 않으므로 `used_credits`는 `None`(모름) |
+| 완료 → 임시 영상·크레딧 기록 | B → C | `COMPLETED` + `artifact_ref`·`video_sha256`·`used_credits`(예상값) |
+| HITL 4 수정 → 기존 비용 기록 → 3단계 → HITL 3 재승인 | C → B | 새 `version`으로 `generate_script`, 새 `video_version`으로 `submit_video` |
+| HITL 4 거절 → 임시 결과 정리·비용 기록 | C → B | `discard_artifact(artifact_ref)`: B 임시 폴더 안 파일만 삭제. 비용 기록은 유지 |
+
 ## 대본 생성 (`generate_script`)
 - 입력: `Product`, `VerifiedFeature` 목록, `VerifiedImage` 목록, `version`, `feedback`, `previous`.
 - LLM에는 승인 특징의 `feature_id`·`claim`만 보낸다. LLM은 주입 가능(`llm=`), 기본은 OpenAI Responses API(`OPENAI_API_KEY`).
