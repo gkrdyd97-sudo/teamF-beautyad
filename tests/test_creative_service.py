@@ -50,8 +50,9 @@ class FakeLlm:
 
 class CreativeServiceTest(unittest.TestCase):
     def test_effect_timeline_and_disclosure(self):
-        for effect, motif in [("탄력", "highlight glides along her firm cheek"), ("보습", "dewy finish"),
-                              ("진정", "relaxes her expression"), ("광채", "cheekbone")]:
+        # 테스트 제품은 립 틴트: 바르기·효능 장면이 입술 기준이어야 한다(튜브 크림 연출이 붙으면 안 된다).
+        for effect, motif in [("탄력", "firm-looking contour"), ("보습", "presses her lips together"),
+                              ("진정", "relaxes her expression"), ("광채", "glossy finish on her lips")]:
             with self.subTest(effect=effect):
                 feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
                 plan = copy.deepcopy(PLAN)
@@ -62,8 +63,10 @@ class CreativeServiceTest(unittest.TestCase):
                                              verified_images=IMAGES, version=1)
                 self.assertIn("5개", llm.calls[0][0])
                 self.assertIn("[10-16s] One continuous close-up", script.video_prompt)
-                self.assertIn("onto her index fingertip", script.scenes[2].video_prompt)
-                self.assertIn("Never apply with the tube tip", script.scenes[2].video_prompt)
+                self.assertIn("center of her lips with the applicator", script.scenes[2].video_prompt)
+                self.assertNotIn("tube", script.video_prompt)
+                self.assertIn("lips", script.scenes[0].video_prompt)
+                self.assertIn("제형 판단: lip · 바르는 부위: 입술", script.scenes[-1].description)
                 self.assertIn("relaxed hand at chest height", script.scenes[1].video_prompt)
                 self.assertIn("holding the product beside her face until the end", script.scenes[4].video_prompt)
                 self.assertIn("same background as the first frame", script.scenes[3].video_prompt)
@@ -75,6 +78,49 @@ class CreativeServiceTest(unittest.TestCase):
                 self.assertIn("[16-20s]", script.video_prompt)
                 self.assertIn("not oily or sweaty", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
+
+    def test_any_product_gets_its_own_use_and_effect(self):
+        cases = [  # (상품명, 효능, 바르기 장면에 있어야 할 말, 효능 장면에 있어야 할 말, 없어야 할 말)
+            ("쥬베시스 볼륨샷 리프팅 크림 튜브 30ml", "탄력", "Never apply with the tube tip", "cheek contour", "dropper"),
+            ("비타 브라이트닝 세럼 50ml", "톤업", "two or three drops", "bright-looking tone", "tube"),
+            ("시카 카밍 토너 200ml", "진정", "pours a little onto her palm", "relaxes her expression", "tube"),
+            ("데일리 선스틱 SPF50+", "자외선 차단", "glides the stick", "bright side light", "tube"),
+            ("커버 쿠션 21호", "광채", "presses the puff", "cheekbone", "tube"),
+            ("수분 아이크림", "보습", "under-eye area", "under-eye area", "tube"),
+            ("모이스처 크림", "보습", "from the container as shown in the reference image", "dewy", "tube"),
+            ("포어 클리어 앰플", "모공", "two or three drops", "skin texture", "tube"),
+        ]
+        for name, effect, apply_text, motif_text, absent in cases:
+            with self.subTest(product=name):
+                product = PRODUCT.model_copy(update={"name": name})
+                feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
+                plan = copy.deepcopy(PLAN)
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
+                    scene["seconds"] = seconds
+                svc, llm = self.make(plan)
+                script = svc.generate_script(product, [FEATURES[0], feature, FEATURES[2]],
+                                             verified_images=IMAGES, version=1)
+                self.assertIn(apply_text, script.scenes[2].video_prompt)
+                self.assertIn(motif_text, script.scenes[3].video_prompt)
+                self.assertNotIn(absent, " ".join(s.video_prompt for s in script.scenes[1:]))
+                self.assertIn("concerned look", script.scenes[0].video_prompt)
+                self.assertIn("relaxed hand at chest height", script.scenes[1].video_prompt)
+                self.assertNotIn("튜브", llm.calls[0][0].split("바르는 장면(이 제품):")[1].split("\n")[0]
+                                 if "튜브" not in name else "")
+
+    def test_unknown_product_type_stays_generic(self):
+        from app.creative.product_form import detect
+        form = detect("신상 멀티 제품")
+        self.assertEqual((form.form, form.area), ("generic", "face"))
+        self.assertNotIn("tube", form.apply)
+        # 특징 문구보다 상품명을 먼저 본다.
+        self.assertEqual(detect("수분 크림", ["세럼보다 가벼운 제형"]).form, "cream")
+        for name, form, area in [("스킨 부스터 크림", "cream", "face"), ("리프팅 크림 튜브", "tube", "face"),
+                                 ("슬립 마스크 크림", "cream", "face"), ("워터 립 오일", "lip", "lips"),
+                                 ("약산성 클렌징 폼", "cleanser", "face"), ("바디 로션", "cream", "body"),
+                                 ("레드 틴트", "lip", "lips"), ("아이크림", "cream", "eyes")]:
+            got = detect(name)
+            self.assertEqual((got.form, got.area), (form, area), name)
 
     def test_comparison_only_for_matching_effect_and_ad_permission(self):
         feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})

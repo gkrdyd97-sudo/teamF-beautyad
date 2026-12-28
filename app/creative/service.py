@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from app.creative.effects import DURATIONS, apply_effect, comparison_for, select_effect
+from app.creative.product_form import detect as detect_form
 from app.shared.schemas import AdScript, Product, Scene, VerifiedFeature, VerifiedImage
 from app.video.service import check_production
 
@@ -70,8 +71,8 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
 4. 구성: 9:16 세로, 총 {duration}초, 컷 {scene_count}개. {layout}
 5. narration·subtitle·hook·description은 한국어. video_prompt는 영어로, 화면에 보이는 것만 쓴다(효능 문구·글자 금지).
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
-   바르는 장면은 얼굴이 보이는 거리에서 크림을 손끝에 짜서 손가락으로 얇게 펴 바른다
-   (튜브 끝으로 직접 바르기·초근접·두꺼운 흰 크림 금지). 제품을 든 손은 가슴 높이에서 자연스럽게.
+   바르는 장면(이 제품): {apply_rule}. 얼굴이 보이는 거리에서, 초근접 금지.
+   제품을 든 손은 가슴 높이에서 자연스럽게. 이 제품과 다른 용기·사용법(다른 제품의 튜브·펌프 등)을 연출하지 않는다.
 6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
 7. 전후 사진·설명도를 효능 근거로 쓰지 않는다. 실제 인물의 피부 변화나 즉각적인 효과를 연출하지 않는다.
 8. 첫 컷(훅)은 첫 프레임부터 움직인다(정지 포즈 금지). 소비자 고민이나 궁금증을 화면 동작으로 보여주고,
@@ -256,7 +257,7 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     return errors
 
 
-def timeline_prompt(scenes: list[dict[str, Any]]) -> str:
+def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "") -> str:
     """컷별 프롬프트를 시간 순서대로 합친다. 영상 한 개로 만들 때 쓰는 전체 프롬프트."""
     parts, t = [LOOK + "."], 0
     for s in scenes:
@@ -265,7 +266,7 @@ def timeline_prompt(scenes: list[dict[str, Any]]) -> str:
     parts.append("Keep the same woman, outfit, background, lighting and product label in every shot; "
                  "never change location. "
                  "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker, "
-                 "oily or sweaty skin, thick white cream.")
+                 "oily or sweaty skin" + (f", {avoid}" if avoid else "") + ".")
     return " ".join(parts)
 
 
@@ -309,14 +310,16 @@ class BeautyCreative:
         comparison = comparison_for(approved, effect[0]) if effect and self.allow_comparison else None
         layout = ("각 컷은 3초 이상 정수. 훅 → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. "
                   "4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.")
+        form = detect_form(product.name, [f.claim for f in verified])
         if effect:
             layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
                       "고민 3초 → 제품 소개 3초 → 바르기 4초 → 모델 얼굴 클로즈업 6초 → 미소 짓는 모델과 제품 4초. "
-                      "4컷은 같은 모델을 계속 보여준다. 탄력은 볼을 손으로 감싸고 빛이 윤곽을 따라 흐르는 동작으로 표현한다. "
+                      f"4컷은 같은 모델을 계속 보여준다. {effect[1]}은(는) {form.spot_ko} 중심의 작은 동작과 빛으로 표현한다. "
                       "생체 변화나 제품 효과를 단정하지 않는다.")
             if comparison:
                 layout += " 10~14초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."
-        system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout)
+        system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout,
+                                      apply_rule=form.apply_ko)
         if shades:
             if self.scene_count < 4:
                 raise ValueError("색상 소개에는 최소 4컷 필요")
@@ -330,7 +333,7 @@ class BeautyCreative:
             errors = validate_plan(plan, verified, duration=self.duration, scene_count=count,
                                    effect_cut=bool(effect))
             if effect and not errors:
-                errors = apply_effect(plan, effect, comparison)
+                errors = apply_effect(plan, effect, comparison, form)
             if shades and not errors:
                 errors = _apply_shades(plan, shades)
                 if not errors:
@@ -353,6 +356,8 @@ class BeautyCreative:
             last["description"] = f"{last['description'].strip()} ({NO_PACKSHOT})"
         if not element:
             last["description"] = f"{last['description'].strip()} ({NO_ELEMENT})"
+        # 제형·부위는 상품명·특징 단어로 추정한 값이라 HITL 3에서 사람이 확인하도록 남긴다.
+        last["description"] = f"{last['description'].strip()} ({form.summary})"
         return AdScript(
             product_id=product.product_id, version=version,
             target=str(plan.get("target") or "20대 여성").strip(),
@@ -362,7 +367,7 @@ class BeautyCreative:
             scenes=[Scene(seconds=s["seconds"],
                           description=f"{s['description'].strip()} | 자막: {s.get('subtitle', '').strip()}",
                           video_prompt=f"{LOOK}. {s['video_prompt'].strip()}") for s in scenes],
-            video_prompt=" ".join([timeline_prompt(scenes), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
+            video_prompt=" ".join([timeline_prompt(scenes, form.avoid), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
             duration_seconds=self.duration, aspect_ratio=self.aspect_ratio,
             reference_image_url=reference.image_url, provider_model=self.provider_model,
             estimated_credits=estimated, credit_limit=self.credit_limit,
