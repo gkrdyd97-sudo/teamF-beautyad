@@ -49,6 +49,44 @@ class FakeLlm:
 
 
 class CreativeServiceTest(unittest.TestCase):
+    def shade_plan(self):
+        plan = copy.deepcopy(PLAN)
+        plan.update(shade_english={"HERO": "coral", "ALT1": "rose", "ALT2": "berry"})
+        plan["used_feature_ids"].append("colors")
+        plan["scenes"][1]["subtitle"] = "01 코랄"
+        for scene in plan["scenes"]:
+            scene["video_prompt"] = scene["video_prompt"].replace("coral", "warm") + " {HERO}"
+        plan["scenes"][-1]["video_prompt"] = "Show {HERO} with {ALT1} and {ALT2} swatches."
+        return plan
+
+    def test_shades_only_in_last_shot(self):
+        product = PRODUCT.model_copy(update={"option_label": "01 코랄"})
+        colors = FEATURES[0].model_copy(update={"feature_id": "colors", "claim": "색상 옵션: 02 로즈, 01 코랄, 03 베리"})
+        svc, llm = self.make(self.shade_plan())
+        script = svc.generate_script(product, FEATURES + [colors], verified_images=IMAGES, version=1)
+        self.assertEqual(json.loads(llm.calls[0][1])["shade_plan"]["HERO"], "01 코랄")
+        for shot in script.scenes[:-1]:
+            self.assertIn("coral", shot.video_prompt)
+            self.assertNotRegex(shot.video_prompt, "rose|berry")
+        self.assertIn("01 코랄 · 02 로즈 · 03 베리", script.scenes[-1].description)
+        self.assertIn("coral with rose and berry", script.video_prompt)
+        self.assertTrue(script.script.endswith("다른 컬러도 만나보세요."))
+
+    def test_early_shade_rejected(self):
+        colors = FEATURES[0].model_copy(update={"feature_id": "colors", "claim": "색상: 01 코랄/02 로즈/03 베리"})
+        bad = self.shade_plan()
+        bad["scenes"][3]["video_prompt"] += " {ALT1}"
+        svc, _ = self.make(bad, max_attempts=1)
+        with self.assertRaisesRegex(ValueError, "4컷"):
+            svc.generate_script(PRODUCT, FEATURES + [colors], verified_images=IMAGES, version=1)
+
+    def test_no_variants_for_packaging_or_one_shade(self):
+        for claim in ["패키지: 네이비, 실버", "수량: 1개, 2개", "색상: 코랄"]:
+            svc, llm = self.make(PLAN)
+            svc.generate_script(PRODUCT, FEATURES + [FEATURES[0].model_copy(update={"claim": claim})],
+                                verified_images=IMAGES, version=1)
+            self.assertNotIn("shade_plan", json.loads(llm.calls[0][1]))
+
     def make(self, *plans, **kw):
         llm = FakeLlm(*plans)
         opts = {"duration": 20, "scene_count": 5, "credit_limit": 60, **kw}

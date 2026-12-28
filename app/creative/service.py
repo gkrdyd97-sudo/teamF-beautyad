@@ -48,18 +48,102 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
    → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. 4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.
 5. narration·subtitle·hook·description은 한국어. video_prompt는 영어로, 화면에 보이는 것만 쓴다(효능 문구·글자 금지).
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
+6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
 JSON만 출력한다:
 {{"target": str, "hook": str, "hero_feature_id": str, "used_feature_ids": [str],
   "scenes": [{{"seconds": int, "description": str, "narration": str, "subtitle": str, "video_prompt": str}}]}}"""
 
 
+SHADE_RULES = """
+shade_plan이 있으면 4번 구성을 다음처럼 변경한다. 첫 컷부터 대표색만 사용하고 중반까지 발색과 마무리를 보여준다.
+대표색 이름을 제품 소개 자막에 정확히 쓴다. 마지막 한 컷만 승인된 다른 색을 함께 보여준다.
+이 컷의 자막은 제시된 색상명 순서대로, 내레이션은 '다른 컬러도 만나보세요.'처럼 자연스럽게 쓴다.
+마지막에는 대표색 제품을 중앙에 두고 다른 색상 발색 샘플을 양옆에 배치한다. 모델의 발색과 패키지 색은 유지한다.
+모든 영문 video_prompt에 {HERO}를 반드시 넣는다. 마지막 컷에서만 {ALT1}과 입력에 있는 경우 {ALT2}도 넣는다.
+다른 색상명은 직접 쓰지 않는다. 마지막 컷은 색상별 독립된 발색 샘플을 나란히 보여준다.
+shade_english에 토큰별 짧은 영어 색상명을 출력한다. 예: {"HERO":"coral","ALT1":"rose"}.
+색상 외 효능을 새로 만들지 않는다. 모든 색상 근거 ID를 used_feature_ids에 포함한다."""
+
+
+def _shades(product, verified, images):
+    # 공통 스키마 유지. 승인된 색상 표기만 읽고 상품명이나 패키지에서 추론하지 않는다.
+    options = {}
+    primary = []
+    for feature in verified:
+        match = re.fullmatch(r"(대표색|대표 색상|색상|컬러|색상 옵션|컬러 옵션)\s*[:：]\s*(.+)", feature.claim.strip())
+        if not match:
+            continue
+        names = [x.strip() for x in re.split(r"[,，/|]", match[2]) if x.strip()]
+        if match[1].startswith("대표"):
+            primary.extend(names)
+        for name in names:
+            if name not in options or match[1].startswith("대표"):
+                options[name] = feature
+    if len(options) < 2:
+        return None, images[0]
+    if len(set(primary)) > 1:
+        raise ValueError("승인된 대표색이 여러 개입니다")
+    hero = primary[0] if primary else (product.option_label or "").strip()
+    if hero not in options:
+        hero = next(iter(options))
+    names = [hero] + [n for n in options if n != hero][:2]
+    evidence = set(options[hero].evidence_ids)
+    reference = next((im for im in images if evidence.intersection(im.evidence_ids)), images[0])
+    return {"HERO": hero, **{f"ALT{i}": n for i, n in enumerate(names[1:], 1)},
+            "feature_ids": list(dict.fromkeys(options[n].feature_id for n in names))}, reference
+
+
+def _apply_shades(plan, shades):
+    display = {k: v for k, v in shades.items() if k != "feature_ids"}
+    english = plan.get("shade_english")
+    if not isinstance(english, dict) or any(
+            not isinstance(english.get(k), str) or
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 .'-]{0,39}", english[k]) for k in display):
+        return ["shade_english에 승인 색상별 영어 이름 필요"]
+    if not set(shades["feature_ids"]) <= set(plan["used_feature_ids"]):
+        return ["색상 근거 ID 누락"]
+    scenes = plan["scenes"]
+    if shades["HERO"] not in scenes[1].get("subtitle", ""):
+        return ["제품 소개 자막에 대표색 이름 필요"]
+    errors = []
+    if any(name in plan["hook"].replace(display["HERO"], "") for key, name in display.items() if key != "HERO"):
+        errors.append("훅에 다른 색상 노출")
+    for i, scene in enumerate(scenes):
+        reveal = i == len(scenes) - 1
+        prompt = scene["video_prompt"]
+        expected = set(display) if reveal else {"HERO"}
+        if set(re.findall(r"\{([^{}]+)\}", prompt)) != expected:
+            errors.append(f"{i+1}컷에 필요한 색상 토큰: {sorted(expected)}")
+        if reveal:
+            scene["subtitle"] = " · ".join(display.values())
+            scene["narration"] = "다른 컬러도 만나보세요."
+        else:
+            copy = " ".join(scene.get(k, "") for k in ("subtitle", "narration", "description"))
+            if any(name in copy.replace(display["HERO"], "") for key, name in display.items() if key != "HERO"):
+                errors.append(f"{i+1}컷에 다른 색상 노출")
+        for key in display:
+            prompt = prompt.replace("{" + key + "}", english[key])
+        if not reveal:
+            for key in display:
+                if key != "HERO" and re.search(r"\b" + re.escape(english[key]) + r"\b",
+                                                prompt.lower().replace(english["HERO"].lower(), ""), re.I):
+                    errors.append(f"{i+1}컷 영상에 다른 색상 노출")
+            prompt += f" Use only the {english['HERO']} shade."
+        else:
+            prompt += f" Center the {english['HERO']} product with separate swatches alongside it. Keep packaging unchanged."
+        scene["video_prompt"] = prompt
+    return errors
+
+
 def _feature_payload(product: Product, verified: list[VerifiedFeature], images: list[VerifiedImage],
-                     feedback: str, previous: AdScript | None) -> str:
+                     feedback: str, previous: AdScript | None, shades=None) -> str:
     data: dict[str, Any] = {
         "product": {"name": product.name, "product_id": product.product_id, "price_krw": product.price_krw},
         "verified_features": [{"feature_id": f.feature_id, "claim": f.claim} for f in verified],
         "verified_image_count": len(images),
     }
+    if shades:
+        data["shade_plan"] = shades
     if feedback.strip():
         data["revision_feedback"] = feedback.strip()
     if previous is not None:
@@ -168,13 +252,22 @@ class BeautyCreative:
 
         system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=self.scene_count,
                                       min_sec=MIN_SCENE_SECONDS)
-        user = _feature_payload(product, verified, images, feedback, previous)
+        shades, reference = _shades(product, verified, images)
+        if shades:
+            if self.scene_count < 4:
+                raise ValueError("색상 소개에는 최소 4컷 필요")
+            system += SHADE_RULES
+        user = _feature_payload(product, verified, images, feedback, previous, shades)
         errors: list[str] = []
         for _ in range(self.max_attempts):
             prompt = user if not errors else (
                 user + "\n\n이전 결과의 문제를 모두 고쳐서 다시 출력하라: " + "; ".join(errors))
             plan = self.llm(system, prompt)
             errors = validate_plan(plan, verified, duration=self.duration, scene_count=self.scene_count)
+            if shades and not errors:
+                errors = _apply_shades(plan, shades)
+                if not errors:
+                    errors = validate_plan(plan, verified, duration=self.duration, scene_count=self.scene_count)
             if not errors:
                 break
         else:
@@ -192,6 +285,6 @@ class BeautyCreative:
                           video_prompt=f"{LOOK}. {s['video_prompt'].strip()}") for s in scenes],
             video_prompt=timeline_prompt(scenes),
             duration_seconds=self.duration, aspect_ratio=self.aspect_ratio,
-            reference_image_url=images[0].image_url, provider_model=self.provider_model,
+            reference_image_url=reference.image_url, provider_model=self.provider_model,
             estimated_credits=estimated, credit_limit=self.credit_limit,
         )
