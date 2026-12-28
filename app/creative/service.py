@@ -51,6 +51,11 @@ END_CARD_SECONDS = 2
 PRODUCT_LOCK = ("Exactly one product, identical in every shot: same shape, proportions, cap, colors and label layout; "
                 "never bend, squeeze, resize, redesign, duplicate or morph it.")
 ELEMENT_LOCK = "The product always matches the provided product reference element exactly."
+NO_ELEMENT = "제품 요소(element:) 없음 · 장면마다 제품 모양이 달라질 수 있음"
+# 엔드카드 문구(제품명 아래 행동 유도). 수집처별 고정 문구, 효능 주장 없음.
+CTA = {"oliveyoung": "올리브영에서 만나보세요", "coupang": "쿠팡에서 만나보세요"}
+# 내레이션 속도: Seed Audio 1.5 차분한 여성 음성 실측 약 4.5음절/초. 컷 경계를 조금 넘는 여유(1.5음절)는 허용.
+SYLLABLES_PER_SECOND = 4.5
 NO_PACKSHOT = "실제 제품 사진(packshot:) 없음 · 마지막 컷 라벨이 AI로 그려져 깨질 수 있음"
 
 HANGUL = re.compile(r"[\uac00-\ud7a3]")
@@ -195,6 +200,14 @@ def openai_llm(model: str = "gpt-4.1-mini", timeout: float = 60.0) -> LlmFn:
     return call
 
 
+def spoken_length(text: str) -> float:
+    """읽을 때 음절 수 추정: 한글 1, 영문 대문자 약어는 글자당 2(피디엘엘에이), 그 밖의 영문 단어 2, 숫자 1."""
+    count = len(re.findall(r"[가-힣]", text))
+    count += 2 * sum(len(m) for m in re.findall(r"[A-Z]{2,}", text))
+    count += 2 * len(re.findall(r"\b[A-Za-z][a-z]+\b", text)) + len(re.findall(r"\d", text))
+    return count
+
+
 def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, duration: int,
                   scene_count: int, effect_cut: bool = False) -> list[str]:
     """LLM 결과의 문제 목록을 돌려준다. 빈 목록이면 통과."""
@@ -216,6 +229,10 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
         errors.append(f"컷 길이 합계 {sum(seconds)}초 (필요 {duration}초)")
     if not str(plan.get("hook", "")).strip():
         errors.append("훅 없음")
+    for i, s in enumerate(scenes, 1):
+        if type(s.get("seconds")) is int and spoken_length(str(s.get("narration", ""))) > \
+                s["seconds"] * SYLLABLES_PER_SECOND + 1.5:
+            errors.append(f"{i}번 컷 내레이션이 컷 길이({s['seconds']}초)보다 김")
     if scenes and not str(scenes[0].get("subtitle", "")).strip():
         errors.append("첫 컷 자막(고민 질문) 없음")
     korean = " ".join([str(plan.get("hook", ""))] +
@@ -328,10 +345,14 @@ class BeautyCreative:
         last = scenes[-1]
         if packshot:
             last["video_prompt"] = f"{last['video_prompt'].strip()} {END_FRAME}"
+            name = re.sub(r"[\[\]|]", " ", product.name).strip()
             last["description"] = (f"{last['description'].strip()} [end_card:{packshot.image_id}] "
+                                   f"[end_text:{name}|{CTA[product.source]}] "
                                    f"(마지막 {END_CARD_SECONDS}초 실제 제품 사진)")
         else:
             last["description"] = f"{last['description'].strip()} ({NO_PACKSHOT})"
+        if not element:
+            last["description"] = f"{last['description'].strip()} ({NO_ELEMENT})"
         return AdScript(
             product_id=product.product_id, version=version,
             target=str(plan.get("target") or "20대 여성").strip(),

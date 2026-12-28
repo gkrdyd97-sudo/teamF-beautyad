@@ -26,7 +26,9 @@ from app.shared.schemas import VideoRequest, VideoResult
 from app.video.comparison import COMPARISON_WINDOW, prepare_comparison
 from app.video.narration import (DEFAULT_ENGINE, DEFAULT_VOICE, mix, music_params, narration_lines, prepare_clip,
                                  schedule, tts_params)
-from app.video.overlay import caption_layers, end_card_layer, render, tools
+from app.video.overlay import (END_FADE, caption_layers, edge_color, end_card_layer, end_text_layers, render,
+                               tools)
+from app.video.quality import check as quality_check, concat, write_report
 
 END_CARD_SECONDS = 2
 
@@ -70,6 +72,10 @@ def media_id(url) -> str:
     return match[1]
 
 
+END_TEXT = re.compile(r"\[end_text:([^|\]]+)\|([^\]]+)\]")
+RESOLUTIONS = {"720p", "1080p"}   # 시험 720p, 최종 1080p
+START_MIN = (1080, 1920)          # 시작 이미지 최소 크기(9:16)
+COLOR_GAP = 60                    # 모델 사진·제품 사진 배경색 차이 경고 기준(RGB 채널 최대 차)
 END_CARD = re.compile(r"\[end_card:(packshot:[^\]\s]+)\]")
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -164,7 +170,10 @@ class HiggsfieldVideo:
     def __init__(self, mcp: HiggsfieldMcp | None = None, *, download_client: httpx.Client | None = None,
                  download_dir: str | Path | None = None, status_attempts: int = 2, captions: bool = False,
                  voice: str | None = DEFAULT_VOICE, voice_engine: str = DEFAULT_ENGINE, music: bool = True,
-                 poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep):
+                 poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep,
+                 resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True):
+        if resolution not in RESOLUTIONS:
+            raise ValueError(f"해상도는 {sorted(RESOLUTIONS)} 중 하나")
         self.mcp = mcp or HiggsfieldMcp()
         self.download_client = download_client or self.mcp.client
         self.download_dir = Path(download_dir or Path(tempfile.gettempdir()) / "beauty-videos")
@@ -182,6 +191,10 @@ class HiggsfieldVideo:
         # 실연동에서는 poll_wait(예: 600초)를 주어 한 번의 조회 안에서 poll_interval마다 다시 확인한다.
         # 조회 전용이라 이 대기 중에도 새 생성 요청은 보내지 않는다.
         self.poll_wait, self.poll_interval, self._sleep = poll_wait, poll_interval, sleep
+        # 길게 한 번에 만들면 뒤쪽에서 얼굴·배경이 바뀐다. split_at초(컷 경계)에서 나눠 두 번 생성해 잇는다.
+        self.resolution, self.split_at, self.check_start_image = resolution, split_at, check_start_image
+        self._warnings: dict[str, list[str]] = {}
+        self._splits: dict[str, list[float]] = {}
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -193,7 +206,7 @@ class HiggsfieldVideo:
         self._end_card_image(request)  # 승인 이미지인지 제출 전에 확인
         params = {"model": script.provider_model, "prompt": script.video_prompt,
                   "duration": script.duration_seconds, "aspect_ratio": script.aspect_ratio, **fixed,
-                  "medias": medias}
+                  "resolution": self.resolution, "medias": medias}
         # HITL 2에서 승인한 제품 요소(element:<UUID>, Higgsfield에 실제 제품 사진으로 등록한 prop)를 넘겨
         # 모든 장면에서 제품 모양·색·라벨이 같게 한다. Kling 4.0은 최대 7개.
         elements = [i.image_id.split(":", 1)[1] for i in request.verified_images if i.image_id.startswith("element:")]
@@ -202,6 +215,51 @@ class HiggsfieldVideo:
                 raise ValueError("제품 요소는 Higgsfield 요소 ID(UUID) 7개 이하만 가능")
             params["kling_element_ids"] = elements
         return params
+
+    def build_parts(self, request: VideoRequest) -> list[dict[str, Any]]:
+        """생성 요청 목록. split_at이 컷 경계면 [앞부분, 뒷부분] 두 개, 아니면 하나.
+        두 부분 모두 같은 시작 이미지·제품 요소·고정 문구를 쓴다(이어 붙였을 때 같은 사람·제품·배경)."""
+        params = self.build_params(request)
+        script = request.approved_script.script
+        bounds, t = [], 0
+        for scene in script.scenes:
+            t += scene.seconds
+            bounds.append(t)
+        if not self.split_at or self.split_at not in bounds[:-1]:
+            return [params]
+        from app.creative.service import LOOK
+        tail_at = script.video_prompt.find("Keep the same woman")
+        tail = script.video_prompt[tail_at:] if tail_at >= 0 else ""
+        parts = []
+        for a, b in ((0, self.split_at), (self.split_at, script.duration_seconds)):
+            segs, t = [LOOK + "."], 0
+            for scene in script.scenes:
+                if a <= t < b:
+                    text = scene.video_prompt.strip().removeprefix(LOOK + ".").strip()
+                    segs.append(f"[{t - a}-{t - a + scene.seconds}s] {text}")
+                t += scene.seconds
+            parts.append({**params, "prompt": " ".join(segs + [tail]).strip(), "duration": b - a})
+        return parts
+
+    def _start_image_warnings(self, request: VideoRequest, packshot_bytes: bytes | None) -> list[str]:
+        """시작 이미지가 9:16·1080x1920 이상인지 확인(아니면 ValueError, 비용 전). 배경색 차이는 경고로 돌려준다."""
+        tools()  # Pillow 없으면 ValueError로 멈춘다
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(self._fetch_image(request.reference_image_url))) as im:
+            width, height = im.size
+            start_color = edge_color(im.convert("RGB"))
+        if abs(width * 16 - height * 9) > 0.01 * height * 9 or width < START_MIN[0] or height < START_MIN[1]:
+            raise ValueError(f"시작 이미지는 9:16, {START_MIN[0]}x{START_MIN[1]} 이상이어야 함(현재 {width}x{height})")
+        if packshot_bytes is None:
+            return []
+        with Image.open(BytesIO(packshot_bytes)) as im:
+            pack_color = edge_color(im.convert("RGB"))
+        gap = max(abs(a - b) for a, b in zip(start_color, pack_color))
+        if gap > COLOR_GAP:
+            return [f"모델 사진 배경색 {start_color}과 제품 사진 배경색 {pack_color} 차이 큼: "
+                    "마지막 제품 화면에서 색이 튈 수 있음(모델 사진 배경을 제품 톤으로 준비)"]
+        return []
 
     def _end_card_image(self, request: VideoRequest):
         """마지막 컷 설명의 [end_card:packshot:…]가 가리키는 HITL 2 승인 제품 사진. 없으면 None."""
@@ -230,14 +288,25 @@ class HiggsfieldVideo:
         """HITL 3 승인 요청(VideoRequest 검증 통과)만 받는다. 한 번만 보내고 재시도하지 않는다."""
         if request.operation_id in self._submitted:
             return self._submitted[request.operation_id]
-        params = self.build_params(request)
+        parts = self.build_parts(request)
+        if len(parts) > 1:
+            tools()  # 이어 붙이기에 ffmpeg 필요: 없으면 비용 전에 멈춘다
         # 합성 준비는 제출 전에 끝낸다. 도구·자료가 없으면 비용을 쓰기 전에 멈춘다.
         layers = []
         script = request.approved_script.script
         packshot = self._end_card_image(request)
+        pack_bytes = self._fetch_image(packshot.image_url) if packshot else None
+        warnings = self._start_image_warnings(request, pack_bytes) if self.check_start_image else []
         if packshot:
-            start = script.duration_seconds - END_CARD_SECONDS
-            layers.append(end_card_layer(self._fetch_image(packshot.image_url), start, script.duration_seconds + 1))
+            start, end = script.duration_seconds - END_CARD_SECONDS, script.duration_seconds + 1
+            layers.append((*end_card_layer(pack_bytes, start, end), END_FADE))
+            text = END_TEXT.search(script.scenes[-1].description)
+            if text:
+                from io import BytesIO
+                from PIL import Image
+                with Image.open(BytesIO(pack_bytes)) as im:
+                    background = edge_color(im.convert("RGB"))
+                layers += end_text_layers(text[1].strip(), text[2].strip(), tools()[1], start, end, background)
         card = prepare_comparison(request, self.download_dir)
         if card:
             layers.append(card)
@@ -258,9 +327,9 @@ class HiggsfieldVideo:
             asks = [(start, tts_params(text, self.voice, self.voice_engine)) for start, text in lines]
             if self.music:
                 asks.append((None, music_params(script.duration_seconds)))
-            for start, params in asks:
+            for start, audio in asks:   # 영상 요청(parts)과 다른 이름: 예전엔 덮어써 음악 요청이 영상으로 갔다
                 try:
-                    data = self.mcp.call_tool("generate_audio", {"params": params})
+                    data = self.mcp.call_tool("generate_audio", {"params": audio})
                     job = data["results"][0]["id"]
                 except (McpError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                     return self._submitted[request.operation_id]
@@ -270,27 +339,38 @@ class HiggsfieldVideo:
         def unknown(code: str) -> VideoResult:
             return VideoResult(operation_id=request.operation_id, video_version=request.video_version,
                                status="UNKNOWN", error_code=code)
-        # 응답 유실 시 같은 작업을 다시 제출하지 않는다.
+        self._warnings[request.operation_id] = warnings
+        # 컷 경계(계획된 장면 전환)는 품질 검사에서 끊김으로 치지 않는다. 나눠 생성한 연결 지점도 여기 포함된다.
+        bounds, t = [], 0
+        for scene in script.scenes[:-1]:
+            t += scene.seconds
+            bounds.append(float(t))
+        self._splits[request.operation_id] = bounds
+        # 응답 유실 시 같은 작업을 다시 제출하지 않는다. 나눠 생성할 때 뒷부분 제출이 불확실하면
+        # 앞부분 비용은 이미 쓴 것이므로 UNKNOWN으로 넘기고 운영자가 확인한다.
         self._submitted[request.operation_id] = unknown("SUBMISSION_UNKNOWN")
-        try:
-            data = self.mcp.call_tool("generate_video", {"params": params})
-        except McpError as exc:
-            code = str(exc)
-            if code.startswith("AUTH_") or code.startswith("RPC_ERROR"):
-                # 서버가 요청을 받기 전에 거절: 생성되지 않음
-                self._submitted[request.operation_id] = VideoResult(
-                    operation_id=request.operation_id, video_version=request.video_version,
-                    status="FAILED", error_code=f"SUBMIT_REJECTED_{code.split()[0]}")
-                return self._submitted[request.operation_id]
-            return unknown("SUBMISSION_UNKNOWN")
-        except (httpx.HTTPError, ValueError):
-            return unknown("SUBMISSION_UNKNOWN")
-        results = data.get("results") if isinstance(data, dict) else None
-        task_id = results[0].get("id") if isinstance(results, list) and len(results) == 1 else None
-        if not isinstance(task_id, str) or not task_id.strip():
-            return unknown("SUBMISSION_UNKNOWN")
+        task_ids = []
+        for part in parts:
+            try:
+                data = self.mcp.call_tool("generate_video", {"params": part})
+            except McpError as exc:
+                code = str(exc)
+                if not task_ids and (code.startswith("AUTH_") or code.startswith("RPC_ERROR")):
+                    # 서버가 요청을 받기 전에 거절: 생성되지 않음
+                    self._submitted[request.operation_id] = VideoResult(
+                        operation_id=request.operation_id, video_version=request.video_version,
+                        status="FAILED", error_code=f"SUBMIT_REJECTED_{code.split()[0]}")
+                    return self._submitted[request.operation_id]
+                return unknown("SPLIT_SUBMIT_PARTIAL" if task_ids else "SUBMISSION_UNKNOWN")
+            except (httpx.HTTPError, ValueError):
+                return unknown("SPLIT_SUBMIT_PARTIAL" if task_ids else "SUBMISSION_UNKNOWN")
+            results = data.get("results") if isinstance(data, dict) else None
+            task_id = results[0].get("id") if isinstance(results, list) and len(results) == 1 else None
+            if not isinstance(task_id, str) or not task_id.strip() or "+" in task_id:
+                return unknown("SPLIT_SUBMIT_PARTIAL" if task_ids else "SUBMISSION_UNKNOWN")
+            task_ids.append(task_id)
         result = VideoResult(operation_id=request.operation_id, video_version=request.video_version,
-                             provider_task_id=task_id, status="PROCESSING", used_credits=0)
+                             provider_task_id="+".join(task_ids), status="PROCESSING", used_credits=0)
         self._submitted[request.operation_id] = result
         return result
 
@@ -309,37 +389,48 @@ class HiggsfieldVideo:
         def result(status: str, **kw) -> VideoResult:
             return VideoResult(operation_id=operation_id, video_version=video_version,
                                provider_task_id=provider_task_id, status=status, **kw)
-        data = None
-        for _ in range(self.status_attempts):
-            try:
-                data = self.mcp.call_tool("job_status", {"jobId": provider_task_id})
-                break
-            except (McpError, httpx.HTTPError, ValueError):
-                continue
-        if not isinstance(data, dict):
-            return result("UNKNOWN", error_code="STATUS_UNAVAILABLE")
-        item = data.get("generation") or data.get("job") or data
-        if (item.get("id") or item.get("jobId")) != provider_task_id:
-            return result("UNKNOWN", error_code="STATUS_ID_MISMATCH")
-        status = str(item.get("status", "")).lower()
-        if status in RUNNING:
-            return result("PROCESSING", used_credits=0)
-        if status in FAILED:
-            # 확정 실패: 원인 기록. 환급을 가정하지 않으므로 비용은 0이 아니라 '모름'(None)으로 둔다.
-            return result("FAILED", error_code=f"PROVIDER_{status.upper()}")
-        if status not in DONE:
-            return result("UNKNOWN", error_code="STATUS_UNRECOGNIZED")
-        results = item.get("results") or {}
-        url = results.get("rawUrl") or results.get("url") if isinstance(results, dict) else None
-        if not isinstance(url, str) or not re.fullmatch(r"https://\S+", url):
-            return result("UNKNOWN", error_code="VIDEO_URL_MISSING")
+        urls = []
+        for task in provider_task_id.split("+"):   # 나눠 생성했으면 'id1+id2'
+            data = None
+            for _ in range(self.status_attempts):
+                try:
+                    data = self.mcp.call_tool("job_status", {"jobId": task})
+                    break
+                except (McpError, httpx.HTTPError, ValueError):
+                    continue
+            if not isinstance(data, dict):
+                return result("UNKNOWN", error_code="STATUS_UNAVAILABLE")
+            item = data.get("generation") or data.get("job") or data
+            if (item.get("id") or item.get("jobId")) != task:
+                return result("UNKNOWN", error_code="STATUS_ID_MISMATCH")
+            status = str(item.get("status", "")).lower()
+            if status in RUNNING:
+                return result("PROCESSING", used_credits=0)
+            if status in FAILED:
+                # 확정 실패: 원인 기록. 환급을 가정하지 않으므로 비용은 0이 아니라 '모름'(None)으로 둔다.
+                return result("FAILED", error_code=f"PROVIDER_{status.upper()}")
+            if status not in DONE:
+                return result("UNKNOWN", error_code="STATUS_UNRECOGNIZED")
+            results = item.get("results") or {}
+            url = results.get("rawUrl") or results.get("url") if isinstance(results, dict) else None
+            if not isinstance(url, str) or not re.fullmatch(r"https://\S+", url):
+                return result("UNKNOWN", error_code="VIDEO_URL_MISSING")
+            urls.append(url)
         voices = self._voice_urls(operation_id)
         if voices == "PROCESSING":
             return result("PROCESSING", used_credits=0)  # 영상은 끝났고 음성 대기
         if voices == "FAILED":
             return result("UNKNOWN", error_code="VOICE_FAILED")
         try:
-            path, sha = self._download(operation_id, url)
+            if len(urls) == 1:
+                path, sha = self._download(operation_id, urls[0])
+            else:
+                pieces = [self._download(f"{operation_id}-part{i}", u)[0] for i, u in enumerate(urls, 1)]
+                path = pieces[0].with_name(re.sub(r"[^A-Za-z0-9_-]", "_", operation_id) + ".mp4")
+                sha = concat(tools()[0], pieces, path)
+                for piece in pieces:
+                    piece.unlink(missing_ok=True)
+            self._quality(operation_id, path)
             if operation_id in self._overlays:
                 sha = render(path, *self._overlays[operation_id])
             if voices:
@@ -350,6 +441,16 @@ class HiggsfieldVideo:
             return result("UNKNOWN", error_code="DOWNLOAD_FAILED")
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,
                       used_credits=self._estimated.get(operation_id))
+
+    def _quality(self, operation_id: str, path: Path) -> None:
+        """원본 자동 품질 검사 결과를 영상 옆 .qa.json으로 남긴다(HITL 4 참고용). 검사 실패는 무시한다."""
+        extra = self._warnings.get(operation_id, [])
+        try:
+            report = quality_check(tools()[0], path, self._splits.get(operation_id, []), extra)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            report = {"warnings": extra + [f"자동 품질 검사 못 함: {type(exc).__name__}"],
+                      "recommend_regenerate": bool(extra)}
+        write_report(path, report)
 
     def _voice_urls(self, operation_id: str):
         """음성 job들의 결과 주소 [(컷 시작, url)]. 아직이면 'PROCESSING', 실패면 'FAILED', 음성 없음이면 []."""

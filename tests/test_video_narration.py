@@ -57,7 +57,7 @@ class NarrationServiceTest(unittest.TestCase):
         server = FakeServer(*replies)
         client = httpx.Client(transport=httpx.MockTransport(server))
         mcp = HiggsfieldMcp(client, token="test")
-        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, voice="voice-1", music=self.music), server
+        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, voice="voice-1", music=self.music, split_at=None, check_start_image=False), server
 
     def request(self):
         request = make_request()
@@ -91,6 +91,8 @@ class NarrationServiceTest(unittest.TestCase):
         with patch("app.video.service.tools", return_value=("ffmpeg", "font")):
             svc.submit_video(request)
         music = json.loads(server.calls[n].content)["params"]["arguments"]["params"]
+        video = json.loads(server.calls[n + 1].content)["params"]["arguments"]["params"]
+        self.assertEqual(video["model"], "kling4_0")  # 예전 버그: 음악 요청이 영상 요청을 덮어썼다
         self.assertEqual((music["model"], music["force_instrumental"]), ("elevenlabs_music_v2_5", True))
         self.assertEqual(svc._voices[request.operation_id][-1][0], None)
 

@@ -82,7 +82,7 @@ class VideoServiceTest(unittest.TestCase):
         server = FakeServer(*replies)
         client = httpx.Client(transport=httpx.MockTransport(server))
         mcp = HiggsfieldMcp(client, token="test-token")
-        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice=None), server
+        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice=None, split_at=None, check_start_image=False), server
 
     def test_submit_calls_generate_video_with_approved_prompt(self):
         svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))
@@ -114,10 +114,70 @@ class VideoServiceTest(unittest.TestCase):
                             tool_reply({"generation": {"id": "job-hf-1", "status": "failed"}}))
         slept = []
         svc = HiggsfieldVideo(HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(server)), token="t"),
-                              download_dir=self.tmp.name, voice=None, poll_wait=60, poll_interval=20, sleep=slept.append)
+                              download_dir=self.tmp.name, voice=None, split_at=None, check_start_image=False, poll_wait=60, poll_interval=20, sleep=slept.append)
         self.assertEqual(svc.get_video_status("job-1:video:1", "job-hf-1", 1).status, "FAILED")
         self.assertEqual(slept, [20, 20, 20])
         self.assertEqual({json.loads(c.content)["params"]["name"] for c in server.calls}, {"job_status"})
+
+    def png(self, size, color=(200, 180, 230)):
+        from io import BytesIO
+        from PIL import Image
+        buf = BytesIO()
+        Image.new("RGB", size, color).save(buf, "PNG")
+        return buf.getvalue()
+
+    def test_split_into_two_ten_second_parts(self):
+        request = make_request()
+        script = request.approved_script.script
+        svc, _ = self.svc()
+        svc.split_at, svc.resolution = 10, "1080p"
+        bounds = [sum(s.seconds for s in script.scenes[:i + 1]) for i in range(len(script.scenes))]
+        parts = svc.build_parts(request)
+        if 10 not in bounds[:-1]:
+            self.assertEqual(len(parts), 1)  # 컷 경계가 아니면 나누지 않는다
+            return
+        self.assertEqual([p["duration"] for p in parts], [10, script.duration_seconds - 10])
+        self.assertTrue(all(p["medias"] == parts[0]["medias"] and p["resolution"] == "1080p" for p in parts))
+        self.assertTrue(parts[1]["prompt"].count("[0-") == 1 and "Keep the same woman" in parts[1]["prompt"])
+
+    def test_resolution_must_be_known(self):
+        with self.assertRaisesRegex(ValueError, "해상도"):
+            HiggsfieldVideo(HiggsfieldMcp(token="t"), resolution="4k")
+
+    def test_start_image_must_be_9_16_before_any_cost(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow 없음")
+        svc, server = self.svc()
+        svc.check_start_image = True
+        request = make_request()
+        with patch.object(svc, "_fetch_image", return_value=self.png((684, 1372))):
+            with self.assertRaisesRegex(ValueError, "9:16"):
+                svc.submit_video(request)
+        self.assertFalse(server.calls)
+        with patch.object(svc, "_fetch_image", return_value=self.png((1080, 1920))):
+            self.assertEqual(svc._start_image_warnings(request, self.png((60, 60), (205, 185, 232))), [])
+            self.assertIn("배경색", svc._start_image_warnings(request, self.png((60, 60), (110, 170, 225)))[0])
+
+    def test_split_status_joins_parts_and_writes_quality_report(self):
+        server = FakeServer(
+            tool_reply({"generation": {"id": "a", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/a.mp4"}}}),
+            tool_reply({"generation": {"id": "b", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/b.mp4"}}}),
+            httpx.Response(200, content=b"A"), httpx.Response(200, content=b"B"))
+        svc = HiggsfieldVideo(HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(server)), token="t"),
+                              download_dir=self.tmp.name, voice=None, check_start_image=False)
+        joined = []
+        def fake_concat(ffmpeg, pieces, out):
+            joined.append([p.read_bytes() for p in pieces]); out.write_bytes(b"AB"); return "c" * 64
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.concat", side_effect=fake_concat), \
+                patch("app.video.service.quality_check", return_value={"warnings": ["x"], "recommend_regenerate": True}):
+            result = svc.get_video_status("job-1:video:1", "a+b", 1)
+        self.assertEqual((result.status, result.video_sha256), ("COMPLETED", "c" * 64))
+        self.assertEqual(joined, [[b"A", b"B"]])
+        report = json.loads(Path(result.artifact_ref).with_suffix(".qa.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["recommend_regenerate"])
 
     def test_packshot_becomes_edited_end_card_not_generated(self):
         request = make_request()
@@ -132,7 +192,7 @@ class VideoServiceTest(unittest.TestCase):
         with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
                 patch("app.video.service.end_card_layer", side_effect=lambda c, a, b: (c, 0, a, b)):
             self.assertEqual(svc.submit_video(request).status, "PROCESSING")
-        self.assertEqual(svc._overlays["job-1:video:1"][1], [(b"pack-bytes", 0, 18, 21)])
+        self.assertEqual(svc._overlays["job-1:video:1"][1], [(b"pack-bytes", 0, 18, 21, 0.4)])  # 0.4초 디졸브
         self.assertEqual(server.downloads[0].url.path, f"/user/{PACK}.jpg")
         request.approved_script.script.scenes[-1].description = "제품컷 [end_card:packshot:missing]"
         with self.assertRaisesRegex(ValueError, "승인 이미지에 없음"):

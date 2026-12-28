@@ -29,7 +29,7 @@ PLAN = {
          "subtitle": "물처럼 가볍게", "video_prompt": "Extreme macro close-up of a clear coral drop falling from the applicator tip."},
         {"seconds": 5, "description": "모델 소개", "narration": "입술에 맑게 물드는 코랄 컬러",
          "subtitle": "맑게 물드는 발색", "video_prompt": "Medium close-up, the woman holds the tint near her lips and smiles softly."},
-        {"seconds": 5, "description": "바르는 장면", "narration": "가운데 톡, 손끝으로 펴면 자연스러운 그라데이션",
+        {"seconds": 5, "description": "바르는 장면", "narration": "가운데 톡, 손끝으로 펴면 그라데이션",
          "subtitle": "톡, 펴 바르기", "video_prompt": "Close-up of the lips, one tap of the applicator, then a fingertip pats the color outward."},
         {"seconds": 4, "description": "광택 마무리", "narration": "촉촉한 광택까지 그대로",
          "subtitle": "촉촉한 광택 마무리", "video_prompt": "Three-quarter profile, soft light glides across glossy coral lips."},
@@ -215,6 +215,22 @@ class CreativeServiceTest(unittest.TestCase):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), patch("httpx.post", side_effect=post):
             self.assertEqual(openai_llm()("system", "대본을 써라"), {"ok": 1})
         self.assertIn("json", sent["input"].lower())
+
+    def test_narration_must_fit_scene_length(self):
+        from app.creative.service import spoken_length
+        self.assertEqual(spoken_length("쥬베시스 PDLLA 크림"), 6 + 10)
+        bad = copy.deepcopy(PLAN)
+        bad["scenes"][0]["narration"] = "물처럼 가볍고 촉촉한 틴트를 아직 한 번도 본 적이 없다면 지금 보세요"
+        svc, _ = self.make(bad, bad)
+        with self.assertRaisesRegex(ValueError, "1번 컷 내레이션이 컷 길이"):
+            svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+
+    def test_end_text_and_review_warnings(self):
+        pack = IMAGES[0].model_copy(update={"image_id": "packshot:front", "image_url": "https://example.com/p.jpg"})
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=[pack, *IMAGES], version=1)
+        self.assertIn(f"[end_text:{PRODUCT.name}|올리브영에서 만나보세요]", script.scenes[-1].description)
+        self.assertIn("제품 요소(element:) 없음", script.scenes[-1].description)
 
     def test_valid_plan_becomes_contract_script(self):
         svc, llm = self.make(PLAN)

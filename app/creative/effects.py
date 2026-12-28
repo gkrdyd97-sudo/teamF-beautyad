@@ -7,6 +7,8 @@ from app.shared.schemas import VerifiedFeature
 DURATIONS = (3, 3, 4, 6, 4)
 COMPARISON = re.compile(r"comparison:ad:(diagram|photo):([^\s]+):([0-9a-f]{64})")
 LABELS = {"diagram": "개념 설명도 · 실제 사용 결과 아님", "photo": "사용 전후 사진 · 개인차 있음"}
+# 비교 사진 속 문구는 코드로 검사할 수 없다. HITL 3에서 사람이 심의 기준으로 확인하도록 표시한다.
+LEGAL_REVIEW = "비교 사진 속 문구 법률 검토 필요"
 MOTIFS = {
     # 피부가 눌렸다 돌아오는 변형은 영상 모델이 잘 못 만든다. 빛이 윤곽을 따라 흐르는 동작으로 보여준다.
     # 'window light' 같은 장소 단어는 배경을 바꾸게 만든다(2차 시험 12~16초). 빛 방향만 말한다.
@@ -17,6 +19,14 @@ MOTIFS = {
     "광채": "She turns slightly so a soft highlight travels along her cheekbone.",
 }
 
+
+# 첫 컷(훅): 효능별 고민을 표정과 동작으로 첫 프레임부터 보여준다(시험에서 눈 감고 웃는 첫 장면은 고민이 안 보였다).
+HOOKS = {
+    "탄력": "She gently traces her jawline with her fingertips, eyes open, with a slightly concerned look.",
+    "보습": "She touches her cheek with her fingertips and frowns slightly as if her skin feels dry.",
+    "진정": "She lightly touches a flushed cheek, eyes open, looking a little uncomfortable.",
+    "광채": "She tilts her face toward the camera and looks at her skin with a slightly dissatisfied look.",
+}
 
 # 바르는 컷: 초근접·두꺼운 흰 크림 대신 얼굴이 보이는 거리에서 얇게 펴 바르는 모습.
 APPLY = ("Medium close-up with her whole face visible. She squeezes a pea-sized amount of cream from the tube "
@@ -59,6 +69,7 @@ def apply_effect(plan, effect, comparison=None):
     if tuple(s.get("seconds") for s in plan.get("scenes", [])) != DURATIONS:
         return ["효능 시각화 컷 길이 오류: 3, 3, 4, 6, 4초 순서"]
     scenes = plan["scenes"]
+    scenes[0]["video_prompt"] = f"{scenes[0]['video_prompt'].strip()} {HOOKS[name]}"
     scenes[1]["video_prompt"] = f"{scenes[1]['video_prompt'].strip()} {INTRO}"
     scenes[2]["video_prompt"] = f"{scenes[2]['video_prompt'].strip()} {APPLY}"
     scenes[4]["video_prompt"] = f"{scenes[4]['video_prompt'].strip()} {ENDING}"
@@ -74,7 +85,7 @@ def apply_effect(plan, effect, comparison=None):
     if comparison:
         kind = COMPARISON.fullmatch(comparison.image_id)[1]
         shot["description"] += (f" / 10~14초 전체 화면 유지, 얼굴 아래에 비교 원본을 겹침 [{comparison.image_id}] "
-                                f"({LABELS[kind]})")
+                                f"({LABELS[kind]}) ({LEGAL_REVIEW})")
         shot["video_prompt"] += (" Keep the portrait full bleed with her chin above the upper 60% line. "
                                  "No panels or borders. The comparison will be overlaid in editing.")
     return []

@@ -48,7 +48,8 @@ def _wrap(draw, text, font, width):
     return lines[:2]
 
 
-def text_png(text: str, font_path: str, size: int, height: int) -> bytes:
+def text_png(text: str, font_path: str, size: int, height: int, fill: str = "white",
+             stroke: str = "#151624") -> bytes:
     from PIL import Image, ImageDraw, ImageFont
     font = ImageFont.truetype(font_path, size)
     image = Image.new("RGBA", (WIDTH, height))
@@ -57,8 +58,8 @@ def text_png(text: str, font_path: str, size: int, height: int) -> bytes:
     step = size + 10
     top = height // 2 - step * (len(lines) - 1) // 2
     for i, line in enumerate(lines):
-        draw.text((WIDTH // 2, top + i * step), line, font=font, fill="white", anchor="mm",
-                  stroke_width=3, stroke_fill="#151624")
+        draw.text((WIDTH // 2, top + i * step), line, font=font, fill=fill, anchor="mm",
+                  stroke_width=3 if stroke else 0, stroke_fill=stroke)
     out = BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
@@ -90,16 +91,37 @@ def caption_layers(script, font, busy: tuple[int, int] | None = None):
     return layers
 
 
+END_FADE = 0.4           # 제품 화면 전환 디졸브(초). 뚝 끊기지 않게.
+END_TEXT_Y = (100, 190)  # 엔드카드 제품명·행동 유도 문구(위쪽, 제품을 가리지 않게)
+
+
+def edge_color(photo) -> tuple[int, int, int]:
+    """사진 가장자리(4px) 평균색. 배경색 추정에 쓴다."""
+    from PIL import ImageStat
+    w, h = photo.size
+    edges = [photo.crop(box) for box in ((0, 0, w, 4), (0, h - 4, w, h), (0, 0, 4, h), (w - 4, 0, w, h))]
+    return tuple(int(sum(ImageStat.Stat(e).mean[i] for e in edges) / 4) for i in range(3))
+
+
+def end_text_layers(name: str, cta: str, font: str, start: float, end: float,
+                    background=(255, 255, 255)) -> list:
+    """엔드카드 문구(제품명, 행동 유도). 제품 화면과 함께 서서히 나타난다.
+    밝은 배경에는 진한 글자, 어두운 배경에는 흰 글자(테두리 없이 깔끔하게)."""
+    light = sum(c * w for c, w in zip(background, (0.299, 0.587, 0.114))) > 140
+    fill = "#2b2433" if light else "white"
+    return [(text_png(name, font, 34, 90, fill, ""), END_TEXT_Y[0], start, end, END_FADE),
+            (text_png(cta, font, 28, 50, fill, ""), END_TEXT_Y[1], start, end, END_FADE)]
+
+
 def end_card_layer(content: bytes, start: int, end: int):
     """실제 제품 사진을 화면 전체(720x1280)에 채운 마지막 장면. 영상 모델이 라벨을 다시 그리지 않게 한다."""
-    from PIL import Image, ImageChops, ImageOps, ImageStat
+    from PIL import Image, ImageChops, ImageOps
     with Image.open(BytesIO(content), formats=["PNG", "JPEG", "WEBP"]) as source:
         photo = ImageOps.exif_transpose(source).convert("RGB")
     # 화면을 꽉 채운다(위아래 띠가 보이면 잘린 사진처럼 보였다, 12/28). 사진을 세로 화면 크기로 키우고,
     # 가장자리 색과 다른 부분(제품)의 중심에 맞춰 자른다. 제품이 잘리면 그만큼 덜 키운다.
     w, h = photo.size
-    edges = [photo.crop(box) for box in ((0, 0, w, 4), (0, h - 4, w, h), (0, 0, 4, h), (w - 4, 0, w, h))]
-    color = tuple(int(sum(ImageStat.Stat(e).mean[i] for e in edges) / 4) for i in range(3))
+    color = edge_color(photo)
     diff = ImageChops.difference(photo, Image.new("RGB", photo.size, color)).convert("L")
     box = diff.point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0, w, h)
     scale = max(WIDTH / w, HEIGHT / h)                      # 꽉 채우는 배율
@@ -120,16 +142,24 @@ def end_card_layer(content: bytes, start: int, end: int):
 
 
 def render(path: Path, ffmpeg: str, layers) -> str:
-    """layers: [(png bytes, y, 시작초, 끝초)]. 결과로 원본을 바꾸고 새 sha256을 돌려준다."""
+    """layers: [(png bytes, y, 시작초, 끝초[, 페이드인초])]. 결과로 원본을 바꾸고 새 sha256을 돌려준다."""
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         root = Path(tmp)
         args = [ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(path)]
         chain = [f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
                  f"crop={WIDTH}:{HEIGHT},setsar=1[v0]"]
-        for i, (png, y, start, end) in enumerate(layers, 1):
+        for i, layer in enumerate(layers, 1):
+            png, y, start, end = layer[:4]
+            fade = layer[4] if len(layer) > 4 else 0
             (root / f"{i}.png").write_bytes(png)
-            args += ["-i", str(root / f"{i}.png")]
-            chain.append(f"[v{i-1}][{i}:v]overlay=0:{y}:enable='gte(t,{start})*lt(t,{end})'[v{i}]")
+            if fade:
+                # 정지 이미지를 끝 시각까지 이어 붙여야 알파 페이드가 움직인다.
+                args += ["-loop", "1", "-t", str(end), "-i", str(root / f"{i}.png")]
+                chain.append(f"[{i}:v]format=rgba,fade=t=in:st={start}:d={fade}:alpha=1[l{i}]")
+                chain.append(f"[v{i-1}][l{i}]overlay=0:{y}:shortest=1:enable='gte(t,{start})*lt(t,{end})'[v{i}]")
+            else:
+                args += ["-i", str(root / f"{i}.png")]
+                chain.append(f"[v{i-1}][{i}:v]overlay=0:{y}:enable='gte(t,{start})*lt(t,{end})'[v{i}]")
         result = root / "result.mp4"
         subprocess.run(args + ["-filter_complex", ";".join(chain), "-map", f"[v{len(layers)}]",
                                "-map", "0:a?", "-c:a", "copy", "-c:v", "libx264", "-crf", "16",
