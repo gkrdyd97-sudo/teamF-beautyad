@@ -90,3 +90,54 @@ def concat(ffmpeg: str, parts: list[Path], out: Path) -> str:
                            "-pix_fmt", "yuv420p", str(tmp)], check=True, timeout=300)
     tmp.replace(out)
     return hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def has_audio(ffmpeg: str, path: Path) -> bool:
+    err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60).stderr
+    return "Audio:" in err
+
+
+def final_check(ffmpeg: str, path: Path, *, size: tuple[int, int] | None, duration: float,
+                layers: list = (), narration: list = (), voice: bool = False,
+                comparison: tuple[float, float] | None = None, min_comparison: float = 6.0) -> list[str]:
+    """합성·내레이션까지 끝난 최종본 검사. 경고 문장 목록(비었으면 통과).
+
+    size: 기대 출력 크기(합성했을 때). layers: [(png, y, 시작, 끝, ...)] 출력 좌표.
+    narration: [(컷 시작, 말 시작, 말 길이, 다음 컷 시작)]. comparison: 비교 사진 표시 구간."""
+    from io import BytesIO
+
+    warnings = []
+    width, height = video_size(ffmpeg, path)
+    if size and (width, height) != tuple(size):
+        warnings.append(f"최종 해상도 {width}x{height} (기대 {size[0]}x{size[1]})")
+    if abs(width * 16 - height * 9) > 0.02 * height * 9:
+        warnings.append(f"최종 화면 비율 {width}x{height} (9:16 아님)")
+    err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60).stderr
+    match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    length = int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3]) if match else 0
+    if length < duration - 0.15:
+        warnings.append(f"최종 길이 {length:.2f}초 (기대 {duration}초)")
+    if voice and "Audio:" not in err:
+        warnings.append("최종본에 음성 트랙 없음")
+    try:
+        from PIL import Image
+        for layer in layers:
+            png, y, start, end = layer[:4]
+            with Image.open(BytesIO(png)) as im:
+                w, h = im.size
+            if y < 0 or y + h > height or w > width:
+                warnings.append(f"{start}~{end}초 합성 이미지가 화면 밖으로 잘림(y {y}, 높이 {h})")
+            if comparison and (start, end) == tuple(comparison) and y + h > 0.8 * height:
+                warnings.append("비교 사진이 쇼츠 하단 버튼 영역(아래 20%)을 가림")
+    except ImportError:
+        pass
+    if comparison:
+        shown = min(comparison[1], length) - comparison[0]
+        if shown < min_comparison:
+            warnings.append(f"비교 사진 노출 {shown:.1f}초 (최소 {min_comparison}초)")
+    for i, (scene, at, spoken, next_scene) in enumerate(narration, 1):
+        if at < scene - 0.3:
+            warnings.append(f"{i}번째 내레이션이 장면보다 {scene - at:.1f}초 먼저 시작")
+        if at + spoken > next_scene + 0.7:
+            warnings.append(f"{i}번째 내레이션이 다음 장면으로 {at + spoken - next_scene:.1f}초 넘어감")
+    return warnings

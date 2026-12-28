@@ -36,7 +36,7 @@ class ComparisonTest(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("imageio_ffmpeg") and importlib.util.find_spec("PIL")
                          and Path(os.getenv("TEAMF_KOREAN_FONT", "C:/Windows/Fonts/malgunbd.ttf")).exists(),
                          "optional video editing dependencies")
-    def test_original_card_only_between_ten_and_fourteen(self):
+    def test_original_card_only_between_eleven_and_seventeen(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TEAMF_COMPARISON_DIR": tmp}):
             root = Path(tmp)
@@ -45,7 +45,7 @@ class ComparisonTest(unittest.TestCase):
             digest = hashlib.sha256(png.read_bytes()).hexdigest()
             png.rename(root / digest)
             card = prepare_comparison(comparison_request(digest), root)
-            self.assertEqual(card[1:], (770, 10, 14))  # 바닥 1020에 맞춤
+            self.assertEqual(card[1:], (770, 11, 17))  # 바닥 1020에 맞춤
             ffmpeg = tools()[0]
             video = root / "test.mp4"
             ff = [ffmpeg, "-loglevel", "error"]
@@ -57,4 +57,4 @@ class ComparisonTest(unittest.TestCase):
             self.assertTrue(all(blue > 180 for blue in pixel(360, 640)[2::3]))   # 얼굴 영역은 가리지 않음
             self.assertTrue(all(blue > 180 for blue in pixel(360, 1100)[2::3]))  # 아래 20% UI 영역 비움
             self.assertEqual([i/2 for i, red in enumerate(pixel(360, 950)[::3]) if red > 180],
-                             [10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5])
+                             [11 + i / 2 for i in range(12)])  # 11~17초, 6초

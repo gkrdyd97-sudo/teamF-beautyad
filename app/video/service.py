@@ -26,9 +26,9 @@ from app.shared.schemas import VideoRequest, VideoResult
 from app.video.comparison import COMPARISON_WINDOW, prepare_comparison
 from app.video.narration import (DEFAULT_ENGINE, DEFAULT_VOICE, mix, music_params, narration_lines, prepare_clip,
                                  schedule, tts_params)
-from app.video.overlay import (END_FADE, caption_layers, edge_color, end_card_layer, end_text_layers, render,
+from app.video.overlay import (END_FADE, SIZES, WIDTH, caption_layers, fits, edge_color, end_card_layer, end_text_layers, render,
                                tools)
-from app.video.quality import check as quality_check, concat, write_report
+from app.video.quality import check as quality_check, concat, final_check, write_report
 
 END_CARD_SECONDS = 2
 
@@ -73,7 +73,6 @@ def media_id(url) -> str:
 
 
 END_TEXT = re.compile(r"\[end_text:([^|\]]+)\|([^\]]+)\]")
-RESOLUTIONS = {"720p", "1080p"}   # 시험 720p, 최종 1080p
 START_MIN = (1080, 1920)          # 시작 이미지 최소 크기(9:16)
 COLOR_GAP = 60                    # 모델 사진·제품 사진 배경색 차이 경고 기준(RGB 채널 최대 차)
 END_CARD = re.compile(r"\[end_card:(packshot:[^\]\s]+)\]")
@@ -172,8 +171,8 @@ class HiggsfieldVideo:
                  voice: str | None = DEFAULT_VOICE, voice_engine: str = DEFAULT_ENGINE, music: bool = True,
                  poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep,
                  resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True):
-        if resolution not in RESOLUTIONS:
-            raise ValueError(f"해상도는 {sorted(RESOLUTIONS)} 중 하나")
+        if resolution not in SIZES:
+            raise ValueError(f"해상도는 {sorted(SIZES)} 중 하나")
         self.mcp = mcp or HiggsfieldMcp()
         self.download_client = download_client or self.mcp.client
         self.download_dir = Path(download_dir or Path(tempfile.gettempdir()) / "beauty-videos")
@@ -195,6 +194,7 @@ class HiggsfieldVideo:
         self.resolution, self.split_at, self.check_start_image = resolution, split_at, check_start_image
         self._warnings: dict[str, list[str]] = {}
         self._splits: dict[str, list[float]] = {}
+        self._finals: dict[str, dict] = {}   # 최종본 검사 기준(기대 크기·길이·비교 구간·내레이션 일정)
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -294,27 +294,35 @@ class HiggsfieldVideo:
         # 합성 준비는 제출 전에 끝낸다. 도구·자료가 없으면 비용을 쓰기 전에 멈춘다.
         layers = []
         script = request.approved_script.script
+        size = SIZES[self.resolution]
+        scale = size[0] / WIDTH   # 1080p면 1.5: 레이어를 출력 크기로 직접 만든다
         packshot = self._end_card_image(request)
         pack_bytes = self._fetch_image(packshot.image_url) if packshot else None
         warnings = self._start_image_warnings(request, pack_bytes) if self.check_start_image else []
         if packshot:
             start, end = script.duration_seconds - END_CARD_SECONDS, script.duration_seconds + 1
-            layers.append((*end_card_layer(pack_bytes, start, end), END_FADE))
+            layers.append((*end_card_layer(pack_bytes, start, end, scale), END_FADE))
             text = END_TEXT.search(script.scenes[-1].description)
             if text:
                 from io import BytesIO
                 from PIL import Image
                 with Image.open(BytesIO(pack_bytes)) as im:
                     background = edge_color(im.convert("RGB"))
-                layers += end_text_layers(text[1].strip(), text[2].strip(), tools()[1], start, end, background)
-        card = prepare_comparison(request, self.download_dir)
+                layers += end_text_layers(text[1].strip(), text[2].strip(), tools()[1], start, end, background,
+                                          scale)
+                if not fits(text[1].strip(), tools()[1], 34):
+                    warnings.append("엔드카드 제품명이 두 줄을 넘어 일부가 잘림: 짧은 표기 필요")
+        card = prepare_comparison(request, self.download_dir, scale)
         if card:
             layers.append(card)
         if self.captions:
             layers += caption_layers(request.approved_script.script, tools()[1],
-                                     busy=COMPARISON_WINDOW if card else None)
+                                     busy=COMPARISON_WINDOW if card else None, scale=scale)
         if layers:
-            self._overlays[request.operation_id] = (tools()[0], layers)
+            self._overlays[request.operation_id] = (tools()[0], layers, size)
+        self._finals[request.operation_id] = {
+            "size": size if layers else None, "duration": float(script.duration_seconds),
+            "comparison": COMPARISON_WINDOW if card else None, "voice": bool(self.voice), "narration": []}
         self._estimated[request.operation_id] = request.approved_script.script.estimated_credits
         if self.voice:
             tools()  # 합성 도구가 없으면 음성 비용도 쓰기 전에 멈춘다
@@ -430,11 +438,12 @@ class HiggsfieldVideo:
                 sha = concat(tools()[0], pieces, path)
                 for piece in pieces:
                     piece.unlink(missing_ok=True)
-            self._quality(operation_id, path)
+            report = self._quality(operation_id, path)
             if operation_id in self._overlays:
                 sha = render(path, *self._overlays[operation_id])
             if voices:
-                sha = self._narrate(path, voices)
+                sha = self._narrate(path, voices, operation_id)
+            self._final_quality(operation_id, path, report)
         except subprocess.SubprocessError:
             return result("UNKNOWN", error_code="OVERLAY_RENDER_FAILED")
         except (httpx.HTTPError, OSError, ValueError):
@@ -442,7 +451,7 @@ class HiggsfieldVideo:
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,
                       used_credits=self._estimated.get(operation_id))
 
-    def _quality(self, operation_id: str, path: Path) -> None:
+    def _quality(self, operation_id: str, path: Path) -> dict:
         """원본 자동 품질 검사 결과를 영상 옆 .qa.json으로 남긴다(HITL 4 참고용). 검사 실패는 무시한다."""
         extra = self._warnings.get(operation_id, [])
         try:
@@ -450,6 +459,21 @@ class HiggsfieldVideo:
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             report = {"warnings": extra + [f"자동 품질 검사 못 함: {type(exc).__name__}"],
                       "recommend_regenerate": bool(extra)}
+        write_report(path, report)
+        return report
+
+    def _final_quality(self, operation_id: str, path: Path, report: dict) -> None:
+        """합성·내레이션 후 최종본 검사. 원본 문제(재생성 권장)와 따로 final_warnings(재편집으로 고칠 문제)에 남긴다."""
+        spec = self._finals.get(operation_id)
+        if not spec:
+            return
+        layers = self._overlays.get(operation_id, (None, []))[1]
+        try:
+            final = final_check(tools()[0], path, size=spec["size"], duration=spec["duration"], layers=layers,
+                                narration=spec["narration"], voice=spec["voice"], comparison=spec["comparison"])
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            final = [f"최종본 검사 못 함: {type(exc).__name__}"]
+        report = {**report, "final_warnings": final, "final_ok": not final}
         write_report(path, report)
 
     def _voice_urls(self, operation_id: str):
@@ -473,7 +497,7 @@ class HiggsfieldVideo:
             urls.append((start, url))
         return urls
 
-    def _narrate(self, path: Path, voices: list[tuple[int, str]]) -> str:
+    def _narrate(self, path: Path, voices: list[tuple[int, str]], operation_id: str = "") -> str:
         ffmpeg = tools()[0]
         work = path.with_suffix(".voice")
         work.mkdir(exist_ok=True)
@@ -491,6 +515,9 @@ class HiggsfieldVideo:
             starts.append(start)
         duration = self._duration(ffmpeg, path)
         at = schedule(starts, lengths, duration)
+        if operation_id in self._finals:
+            nexts = starts[1:] + [duration]
+            self._finals[operation_id]["narration"] = list(zip(starts, at, lengths, nexts))
         sha = mix(path, ffmpeg, list(zip(clips, at)), music=music, duration=duration)
         for f in work.iterdir():
             f.unlink()

@@ -36,3 +36,55 @@ class QualityTest(unittest.TestCase):
         self.assertFalse(quality.check(self.ffmpeg, self.clip("s.mp4", "0x9080c0"))["warnings"])
         report = quality.check(self.ffmpeg, self.clip("w.mp4", "0x9080c0", size="128x128"))
         self.assertTrue(any("9:16" in w for w in report["warnings"]))
+
+
+class FinalCheckTest(unittest.TestCase):
+    """최종본(합성·내레이션 후) 검사와 1080p 유지."""
+
+    def setUp(self):
+        try:
+            from app.video.overlay import tools
+            self.ffmpeg, self.font = tools()
+        except ValueError:
+            self.skipTest("합성 도구 없음")
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def clip(self, size="720x1280", d=20):
+        out = self.tmp / f"{size}.mp4"
+        subprocess.run([self.ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=0x9080c0:s={size}:d={d}",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)], check=True)
+        return out
+
+    def test_1080p_output_is_not_shrunk_and_layers_are_drawn_at_that_size(self):
+        from io import BytesIO
+        from PIL import Image
+        from app.video import overlay
+        buf = BytesIO()
+        Image.new("RGB", (800, 800), (240, 235, 245)).save(buf, "PNG")
+        card = overlay.end_card_layer(buf.getvalue(), 18, 21, scale=1.5)
+        with Image.open(BytesIO(card[0])) as im:
+            self.assertEqual(im.size, (1080, 1920))
+        texts = overlay.end_text_layers("제품", "올리브영에서 만나보세요", self.font, 18, 21, scale=1.5)
+        with Image.open(BytesIO(texts[0][0])) as im:
+            self.assertEqual(im.width, 1080)
+        self.assertEqual(texts[0][1], 150)
+        video = self.clip()
+        overlay.render(video, self.ffmpeg, [card, *texts], size=(1080, 1920))
+        self.assertEqual(quality.video_size(self.ffmpeg, video), (1080, 1920))
+        self.assertEqual(quality.final_check(self.ffmpeg, video, size=(1080, 1920), duration=20,
+                                             layers=[card, *texts]), [])
+
+    def test_final_problems_are_reported(self):
+        from io import BytesIO
+        from PIL import Image
+        video = self.clip()
+        buf = BytesIO()
+        Image.new("RGBA", (720, 300)).save(buf, "PNG")
+        low = (buf.getvalue(), 1100, 11, 17)            # 화면 밖으로 잘리고 아래 20%를 가림
+        warnings = quality.final_check(
+            self.ffmpeg, video, size=(1080, 1920), duration=20, layers=[low], voice=True,
+            comparison=(16, 21), narration=[(3, 2.0, 2.0, 6), (6, 6.2, 5.0, 10)])
+        text = " ".join(warnings)
+        for part in ("기대 1080x1920", "음성 트랙 없음", "화면 밖", "비교 사진 노출 4.0초",
+                     "1.0초 먼저", "다음 장면으로 1.2초"):
+            self.assertIn(part, text)

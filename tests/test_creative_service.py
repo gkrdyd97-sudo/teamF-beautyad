@@ -56,26 +56,28 @@ class CreativeServiceTest(unittest.TestCase):
             with self.subTest(effect=effect):
                 feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
                 plan = copy.deepcopy(PLAN)
-                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 7, 3]):
                     scene["seconds"] = seconds
                 svc, llm = self.make(plan)
                 script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
                                              verified_images=IMAGES, version=1)
                 self.assertIn("5개", llm.calls[0][0])
-                self.assertIn("[10-16s] One continuous close-up", script.video_prompt)
+                self.assertIn("[10-17s] One continuous close-up", script.video_prompt)
                 self.assertIn("center of her lips with the applicator", script.scenes[2].video_prompt)
                 self.assertNotIn("tube", script.video_prompt)
                 self.assertIn("lips", script.scenes[0].video_prompt)
                 self.assertIn("제형 판단: lip · 바르는 부위: 입술", script.scenes[-1].description)
-                self.assertIn("relaxed hand at chest height", script.scenes[1].video_prompt)
-                self.assertIn("holding the product beside her face until the end", script.scenes[4].video_prompt)
+                self.assertIn("relaxed left hand at chest height", script.scenes[1].video_prompt)
+                self.assertIn("holding the product in her left hand beside her face", script.scenes[4].video_prompt)
+                self.assertIn("Only her own two hands ever appear", script.video_prompt)
+                self.assertIn("Natural blinking", script.video_prompt)
                 self.assertIn("same background as the first frame", script.scenes[3].video_prompt)
                 self.assertIn("never change location", script.video_prompt)
                 self.assertNotIn("window", script.video_prompt)
                 self.assertTrue(all(s.seconds >= 3 for s in script.scenes))
                 self.assertIn(motif, script.scenes[3].video_prompt)
                 self.assertNotIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
-                self.assertIn("[16-20s]", script.video_prompt)
+                self.assertIn("[17-20s]", script.video_prompt)
                 self.assertIn("not oily or sweaty", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
 
@@ -95,7 +97,7 @@ class CreativeServiceTest(unittest.TestCase):
                 product = PRODUCT.model_copy(update={"name": name})
                 feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
                 plan = copy.deepcopy(PLAN)
-                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 7, 3]):
                     scene["seconds"] = seconds
                 svc, llm = self.make(plan)
                 script = svc.generate_script(product, [FEATURES[0], feature, FEATURES[2]],
@@ -104,7 +106,7 @@ class CreativeServiceTest(unittest.TestCase):
                 self.assertIn(motif_text, script.scenes[3].video_prompt)
                 self.assertNotIn(absent, " ".join(s.video_prompt for s in script.scenes[1:]))
                 self.assertIn("concerned look", script.scenes[0].video_prompt)
-                self.assertIn("relaxed hand at chest height", script.scenes[1].video_prompt)
+                self.assertIn("relaxed left hand at chest height", script.scenes[1].video_prompt)
                 self.assertNotIn("튜브", llm.calls[0][0].split("바르는 장면(이 제품):")[1].split("\n")[0]
                                  if "튜브" not in name else "")
 
@@ -125,7 +127,7 @@ class CreativeServiceTest(unittest.TestCase):
     def test_comparison_only_for_matching_effect_and_ad_permission(self):
         feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})
         plan = copy.deepcopy(PLAN)
-        for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
+        for scene, seconds in zip(plan["scenes"], [3, 3, 4, 7, 3]):
             scene["seconds"] = seconds
         for role, included in [("ad:diagram:F2", True), ("ad:photo:F2", True),
                                ("ad:diagram:F1", False), ("internal:diagram:F2", False)]:

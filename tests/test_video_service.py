@@ -190,7 +190,7 @@ class VideoServiceTest(unittest.TestCase):
         # 영상 모델에는 시작 이미지만 보낸다(제품은 편집에서 실제 사진으로).
         self.assertEqual(svc.build_params(request)["medias"], [{"role": "start_image", "value": MEDIA}])
         with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
-                patch("app.video.service.end_card_layer", side_effect=lambda c, a, b: (c, 0, a, b)):
+                patch("app.video.service.end_card_layer", side_effect=lambda c, a, b, s=1: (c, 0, a, b)):
             self.assertEqual(svc.submit_video(request).status, "PROCESSING")
         self.assertEqual(svc._overlays["job-1:video:1"][1], [(b"pack-bytes", 0, 18, 21, 0.4)])  # 0.4초 디졸브
         self.assertEqual(server.downloads[0].url.path, f"/user/{PACK}.jpg")

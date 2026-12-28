@@ -257,15 +257,22 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     return errors
 
 
-def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "") -> str:
+# AI 영상 티를 줄이는 공통 촬영 기준(12/28 리뷰). 길면 지시가 약해져 짧게 유지한다.
+NATURAL = ("Natural blinking and breathing, visible baby hairs, real skin texture without heavy retouching; "
+           "slow movements with gentle ease-in and ease-out; relaxed natural smile; "
+           "no sudden zoom, whip pan or camera spin.")
+
+
+def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "", continuity: str = "") -> str:
     """컷별 프롬프트를 시간 순서대로 합친다. 영상 한 개로 만들 때 쓰는 전체 프롬프트."""
     parts, t = [LOOK + "."], 0
     for s in scenes:
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
     parts.append("Keep the same woman, outfit, background, lighting and product label in every shot; "
-                 "never change location. "
-                 "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker, "
+                 "never change location. " + (f"{continuity} " if continuity else "") + NATURAL + " "
+                 "Avoid: face morphing, extra fingers, deformed hands, other people's hands, warped label, "
+                 "duplicate products, on-screen text, flicker, exaggerated expressions, "
                  "oily or sweaty skin" + (f", {avoid}" if avoid else "") + ".")
     return " ".join(parts)
 
@@ -313,11 +320,11 @@ class BeautyCreative:
         form = detect_form(product.name, [f.claim for f in verified])
         if effect:
             layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
-                      "고민 3초 → 제품 소개 3초 → 바르기 4초 → 모델 얼굴 클로즈업 6초 → 미소 짓는 모델과 제품 4초. "
+                      "고민 3초 → 제품 소개 3초 → 바르기 4초 → 모델 얼굴 클로즈업 7초 → 미소 짓는 모델과 제품 3초. "
                       f"4컷은 같은 모델을 계속 보여준다. {effect[1]}은(는) {form.spot_ko} 중심의 작은 동작과 빛으로 표현한다. "
                       "생체 변화나 제품 효과를 단정하지 않는다.")
             if comparison:
-                layout += " 10~14초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."
+                layout += " 11~17초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."
         system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout,
                                       apply_rule=form.apply_ko)
         if shades:
@@ -367,7 +374,7 @@ class BeautyCreative:
             scenes=[Scene(seconds=s["seconds"],
                           description=f"{s['description'].strip()} | 자막: {s.get('subtitle', '').strip()}",
                           video_prompt=f"{LOOK}. {s['video_prompt'].strip()}") for s in scenes],
-            video_prompt=" ".join([timeline_prompt(scenes, form.avoid), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
+            video_prompt=" ".join([timeline_prompt(scenes, form.avoid, form.continuity), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
             duration_seconds=self.duration, aspect_ratio=self.aspect_ratio,
             reference_image_url=reference.image_url, provider_model=self.provider_model,
             estimated_credits=estimated, credit_limit=self.credit_limit,

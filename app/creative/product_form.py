@@ -9,13 +9,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-# 바르는 부위: (부위, 영어 부위, 한국어 부위)
+# 바르는 부위: (부위, 찾는 단어, 영어 부위, 한국어 부위). 좌우를 정해 모든 장면에서 같은 쪽을 쓴다
+# (이전 시험에서 반대쪽 볼을 만지거나 다른 사람 손이 나왔다). 제품은 왼손, 바르는 건 오른손.
 AREAS = (
     ("lips", r"(?<![가-힣])립|틴트|글로스|\blip", "lips", "입술"),
-    ("eyes", r"아이\s*크림|아이\s*세럼|아이\s*패치|눈가|eye", "under-eye area", "눈가"),
-    ("body", r"바디|핸드|body|hand", "forearm", "팔"),
+    ("eyes", r"아이\s*크림|아이\s*세럼|아이\s*패치|눈가|eye", "right under-eye area", "오른쪽 눈가"),
+    ("body", r"바디|핸드|body|hand", "left forearm", "왼팔"),
 )
-FACE = ("face", "", "cheek", "볼")
+FACE = ("face", "", "right cheek", "오른쪽 볼")
 
 # 제형: (이름, 찾는 단어, 영어 사용 동작, 한국어 규칙, 추가 금지어). 위에서부터 먼저 맞는 것을 쓴다.
 # 용기를 확실히 모르는 경우(크림 등)는 '레퍼런스 이미지의 용기대로'라고만 쓰고 튜브·병을 단정하지 않는다.
@@ -79,13 +80,20 @@ class ProductForm:
 
     @property
     def intro(self) -> str:
-        return ("She holds the product upright in one relaxed hand at chest height, label facing the camera, "
+        return ("She holds the product upright in her relaxed left hand at chest height, label facing the camera, "
                 "natural grip with all five fingers, hand away from her chin and lips; no pinching or twisting.")
 
     @property
     def apply(self) -> str:
         return (f"Medium close-up with her whole face visible. She {self.apply_en}, "
-                "for a sheer, natural finish. No extreme macro.")
+                "for a sheer, natural finish. She applies with her own right hand only; no extreme macro.")
+
+    @property
+    def continuity(self) -> str:
+        """모든 장면 공통: 손·바른 쪽·제품 든 손을 고정한다."""
+        return (f"Continuity: she holds the product in her left hand and applies it with her right hand to her "
+                f"{self.spot}; the {self.spot} stays the treated area in every later shot. "
+                "Only her own two hands ever appear; no other person's hands.")
 
     @property
     def summary(self) -> str:

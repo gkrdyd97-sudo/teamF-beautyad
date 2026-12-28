@@ -1,6 +1,6 @@
 """완료 영상에 자막·AI 표시·비교 사진을 합성한다. 영상을 다시 생성하지 않는다.
 
-- 화면 1080x1920 기준이 아니라 받은 영상을 720x1280으로 맞춘 뒤 합성한다.
+- 위치는 720x1280 기준 좌표로 정하고, 출력 해상도(720p/1080p)에 맞춰 레이어를 그 크기로 직접 만든다.
 - 쇼츠 앱 버튼이 덮는 아래 20%(y 1024 이상)와 맨 위 상태바는 피한다.
 - 필요 도구(pillow, imageio-ffmpeg)는 공용 의존성을 바꾸지 않도록 `uv run --with`로 추가한다.
   도구가 없으면 제출 전에 실패시킨다(돈을 쓰기 전에 멈춘다).
@@ -14,7 +14,10 @@ import tempfile
 from io import BytesIO
 from pathlib import Path
 
-WIDTH, HEIGHT = 720, 1280
+WIDTH, HEIGHT = 720, 1280   # 위치·크기 기준 좌표(720 기준). 실제 출력은 SIZES로 정하고 레이어를 그 배율로 만든다.
+# 출력 해상도. 1080p로 생성한 영상을 720으로 줄이지 않는다(예전엔 합성 단계에서 항상 720x1280으로 줄었다).
+# 레이어는 확대하지 않고 출력 크기로 직접 그려 글자가 흐려지지 않게 한다.
+SIZES = {"720p": (720, 1280), "1080p": (1080, 1920)}
 CAPTION_Y = 900          # 자막 띠 시작(아래 20% UI 영역 위)
 CAPTION_H = 120
 CARD_BOTTOM = 1020       # 비교 사진 바닥(아래 20% UI 영역 바로 위)
@@ -34,7 +37,7 @@ def tools():
     return get_ffmpeg_exe(), font
 
 
-def _wrap(draw, text, font, width):
+def _lines(draw, text, font, width):
     lines, line = [], ""
     for word in text.split():
         trial = f"{line} {word}".strip()
@@ -45,21 +48,34 @@ def _wrap(draw, text, font, width):
             line = word
     if line:
         lines.append(line)
-    return lines[:2]
+    return lines
+
+
+def _wrap(draw, text, font, width):
+    return _lines(draw, text, font, width)[:2]
+
+
+def fits(text: str, font_path: str, size: int) -> bool:
+    """두 줄 안에 다 들어가는지. 넘치면 text_png가 셋째 줄부터 버린다(최종본 검사에서 경고)."""
+    from PIL import Image, ImageDraw, ImageFont
+    font = ImageFont.truetype(font_path, size)
+    return len(_lines(ImageDraw.Draw(Image.new("RGBA", (1, 1))), text, font, WIDTH - 80)) <= 2
 
 
 def text_png(text: str, font_path: str, size: int, height: int, fill: str = "white",
-             stroke: str = "#151624") -> bytes:
+             stroke: str = "#151624", scale: float = 1.0) -> bytes:
+    """scale: 출력 배율(1080p면 1.5). 기준 좌표의 크기에 곱해 출력 크기로 직접 그린다."""
     from PIL import Image, ImageDraw, ImageFont
+    width, size, height = round(WIDTH * scale), round(size * scale), round(height * scale)
     font = ImageFont.truetype(font_path, size)
-    image = Image.new("RGBA", (WIDTH, height))
+    image = Image.new("RGBA", (width, height))
     draw = ImageDraw.Draw(image)
-    lines = _wrap(draw, text, font, WIDTH - 80)
-    step = size + 10
+    lines = _wrap(draw, text, font, width - round(80 * scale))
+    step = size + round(10 * scale)
     top = height // 2 - step * (len(lines) - 1) // 2
     for i, line in enumerate(lines):
-        draw.text((WIDTH // 2, top + i * step), line, font=font, fill=fill, anchor="mm",
-                  stroke_width=3 if stroke else 0, stroke_fill=stroke)
+        draw.text((width // 2, top + i * step), line, font=font, fill=fill, anchor="mm",
+                  stroke_width=round(3 * scale) if stroke else 0, stroke_fill=stroke)
     out = BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
@@ -76,7 +92,7 @@ def subtitles(script) -> list[tuple[int, int, str]]:
     return result
 
 
-def caption_layers(script, font, busy: tuple[int, int] | None = None):
+def caption_layers(script, font, busy: tuple[int, int] | None = None, scale: float = 1.0):
     """컷별 자막 레이어. busy 구간(비교 사진 표시 중)에는 자막을 비운다."""
     # 실제 영상은 20.04초처럼 조금 길 수 있어 끝나는 표시는 1초 여유를 둔다(마지막 프레임 누락 방지).
     tail = script.duration_seconds + 1
@@ -86,8 +102,8 @@ def caption_layers(script, font, busy: tuple[int, int] | None = None):
         spans = [(start, end)]
         if busy and start < busy[1] and busy[0] < end:
             spans = [(a, b) for a, b in ((start, busy[0]), (busy[1], end)) if b > a]
-        png = text_png(text, font, 40, CAPTION_H)
-        layers += [(png, CAPTION_Y, a, b) for a, b in spans]
+        png = text_png(text, font, 40, CAPTION_H, scale=scale)
+        layers += [(png, round(CAPTION_Y * scale), a, b) for a, b in spans]
     return layers
 
 
@@ -104,17 +120,18 @@ def edge_color(photo) -> tuple[int, int, int]:
 
 
 def end_text_layers(name: str, cta: str, font: str, start: float, end: float,
-                    background=(255, 255, 255)) -> list:
+                    background=(255, 255, 255), scale: float = 1.0) -> list:
     """엔드카드 문구(제품명, 행동 유도). 제품 화면과 함께 서서히 나타난다.
     밝은 배경에는 진한 글자, 어두운 배경에는 흰 글자(테두리 없이 깔끔하게)."""
     light = sum(c * w for c, w in zip(background, (0.299, 0.587, 0.114))) > 140
     fill = "#2b2433" if light else "white"
-    return [(text_png(name, font, 34, 90, fill, ""), END_TEXT_Y[0], start, end, END_FADE),
-            (text_png(cta, font, 28, 50, fill, ""), END_TEXT_Y[1], start, end, END_FADE)]
+    return [(text_png(name, font, 34, 90, fill, "", scale), round(END_TEXT_Y[0] * scale), start, end, END_FADE),
+            (text_png(cta, font, 28, 50, fill, "", scale), round(END_TEXT_Y[1] * scale), start, end, END_FADE)]
 
 
-def end_card_layer(content: bytes, start: int, end: int):
-    """실제 제품 사진을 화면 전체(720x1280)에 채운 마지막 장면. 영상 모델이 라벨을 다시 그리지 않게 한다."""
+def end_card_layer(content: bytes, start: int, end: int, scale: float = 1.0):
+    """실제 제품 사진을 화면 전체(출력 크기)에 채운 마지막 장면. 영상 모델이 라벨을 다시 그리지 않게 한다."""
+    WIDTH, HEIGHT = round(720 * scale), round(1280 * scale)   # 이 함수 안에서만 출력 크기
     from PIL import Image, ImageChops, ImageOps
     with Image.open(BytesIO(content), formats=["PNG", "JPEG", "WEBP"]) as source:
         photo = ImageOps.exif_transpose(source).convert("RGB")
@@ -125,7 +142,8 @@ def end_card_layer(content: bytes, start: int, end: int):
     diff = ImageChops.difference(photo, Image.new("RGB", photo.size, color)).convert("L")
     box = diff.point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0, w, h)
     scale = max(WIDTH / w, HEIGHT / h)                      # 꽉 채우는 배율
-    fit = min((WIDTH - 40) / (box[2] - box[0]), (HEIGHT - 40) / (box[3] - box[1]))
+    margin = round(40 * scale)
+    fit = min((WIDTH - margin) / (box[2] - box[0]), (HEIGHT - margin) / (box[3] - box[1]))
     scale = min(scale, max(fit, min(WIDTH / w, HEIGHT / h)))  # 제품은 화면 안에
     big = photo.resize((round(w * scale), round(h * scale)), Image.LANCZOS)   # 비율 유지
     # 덜 키운 경우(제품이 화면보다 클 때)만 남는 칸을 가장자리 색으로 채운다.
@@ -141,13 +159,15 @@ def end_card_layer(content: bytes, start: int, end: int):
     return (out.getvalue(), 0, start, end)
 
 
-def render(path: Path, ffmpeg: str, layers) -> str:
-    """layers: [(png bytes, y, 시작초, 끝초[, 페이드인초])]. 결과로 원본을 바꾸고 새 sha256을 돌려준다."""
+def render(path: Path, ffmpeg: str, layers, size: tuple[int, int] = (WIDTH, HEIGHT)) -> str:
+    """layers: [(png bytes, y, 시작초, 끝초[, 페이드인초])], y는 출력 좌표. size: 출력 크기(레이어와 같은 배율).
+    결과로 원본을 바꾸고 새 sha256을 돌려준다. 원본 화질을 지키려고 한 번만 인코딩한다(crf 16)."""
+    out_w, out_h = size
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         root = Path(tmp)
         args = [ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(path)]
-        chain = [f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-                 f"crop={WIDTH}:{HEIGHT},setsar=1[v0]"]
+        chain = [f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                 f"crop={out_w}:{out_h},setsar=1[v0]"]
         for i, layer in enumerate(layers, 1):
             png, y, start, end = layer[:4]
             fade = layer[4] if len(layer) > 4 else 0

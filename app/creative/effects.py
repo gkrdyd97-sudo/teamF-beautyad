@@ -3,13 +3,14 @@ import re
 
 from app.shared.schemas import VerifiedFeature
 
-# 고민 3 · 제품 소개 3 · 바르기 4 · 효능 6(10~16초, 비교 사진 10~14초) · 미소→제품 4. 2초 컷은 끊겨 보여 없앴다.
-DURATIONS = (3, 3, 4, 6, 4)
+# 고민 3 · 제품 소개 3 · 바르기 4 · 효능 7(10~17초, 비교 사진 11~17초 6초) · 미소→제품 3(마지막 2초 실제 제품 사진).
+# 2초 컷은 끊겨 보여 없앴다. 10초가 컷 경계라 10초씩 나눠 생성할 수 있다. 효능·비교 시간을 늘렸다(12/28 리뷰).
+DURATIONS = (3, 3, 4, 7, 3)
 COMPARISON = re.compile(r"comparison:ad:(diagram|photo):([^\s]+):([0-9a-f]{64})")
 LABELS = {"diagram": "개념 설명도 · 실제 사용 결과 아님", "photo": "사용 전후 사진 · 개인차 있음"}
 # 비교 사진 속 문구는 코드로 검사할 수 없다. HITL 3에서 사람이 심의 기준으로 확인하도록 표시한다.
 LEGAL_REVIEW = "비교 사진 속 문구 법률 검토 필요"
-# 효능 장면(10~16초)과 첫 컷(고민) 동작. 바르는 부위(spot)는 제품에 맞춰 바뀐다(product_form).
+# 효능 장면(10~17초)과 첫 컷(고민) 동작. 바르는 부위(spot)는 제품에 맞춰 바뀐다(product_form).
 # 피부가 눌렸다 돌아오는 변형은 영상 모델이 잘 못 만든다. 빛·표정·손 동작으로 보여준다.
 # 'window light' 같은 장소 단어는 배경을 바꾸게 만든다(2차 시험 12~16초). 빛 방향만 말한다.
 EFFECTS = ("탄력", "보습", "진정", "광채", "미백", "톤업", "주름", "모공", "자외선", "발색")
@@ -30,9 +31,9 @@ MOTIFS = {
 AREA_MOTIFS = {
     ("lips", "보습"): "She presses her lips together softly, showing a moist, smooth-looking finish.",
     ("lips", "광채"): "She turns slightly so a soft highlight catches the glossy finish on her lips.",
-    ("face", "광채"): "She turns slightly so a soft highlight travels along her cheekbone.",
-    ("face", "탄력"): ("She lightly cups her cheek with one palm and slowly tilts her face up; "
-                     "a soft highlight glides along her firm cheek contour."),
+    ("face", "광채"): "She turns slightly so a soft highlight travels along her right cheekbone.",
+    ("face", "탄력"): ("She lightly cups her right cheek with her right palm and slowly tilts her face up; "
+                     "a soft highlight glides along her firm right cheek contour."),
 }
 CONCERNS = {
     "탄력": "as if checking the firmness of her {spot}", "보습": "as if her {spot} feels dry",
@@ -42,7 +43,8 @@ CONCERNS = {
     "자외선": "squinting slightly at bright light", "발색": "as if her {spot} look pale",
 }
 AREA_HOOKS = {
-    ("face", "탄력"): "She gently traces her jawline with her fingertips, eyes open, with a slightly concerned look.",
+    ("face", "탄력"): ("She gently traces her right jawline with her right fingertips, eyes open, "
+                     "with a slightly concerned look."),
 }
 
 
@@ -52,12 +54,13 @@ def motif(name: str, form) -> str:
 
 def hook(name: str, form) -> str:
     return AREA_HOOKS.get((form.area, name)) or (
-        f"She lightly touches her {form.spot} with her fingertips, eyes open, with a slightly concerned look, "
+        f"She lightly touches her {form.spot} with her right fingertips, eyes open, with a slightly concerned look, "
         + CONCERNS[name].format(spot=form.spot) + ".")
 
 
 # 마지막 컷: 모델이 제품을 든 채 끝까지 미소. 제품 단독 장면은 편집에서 실제 사진으로 붙인다.
-ENDING = "She keeps smiling softly at the camera, holding the product beside her face until the end."
+ENDING = ("She keeps smiling softly at the camera, holding the product in her left hand beside her face "
+          "until the end.")
 
 
 def select_effect(features: list[VerifiedFeature]):
@@ -91,7 +94,7 @@ def apply_effect(plan, effect, comparison=None, form=None):
     if plan.get("hero_feature_id") != feature_id:
         return ["승인된 시각화 대상과 대표 효능 ID 불일치"]
     if tuple(s.get("seconds") for s in plan.get("scenes", [])) != DURATIONS:
-        return ["효능 시각화 컷 길이 오류: 3, 3, 4, 6, 4초 순서"]
+        return ["효능 시각화 컷 길이 오류: 3, 3, 4, 7, 3초 순서"]
     scenes = plan["scenes"]
     scenes[0]["video_prompt"] = f"{scenes[0]['video_prompt'].strip()} {hook(name, form)}"
     scenes[1]["video_prompt"] = f"{scenes[1]['video_prompt'].strip()} {form.intro}"
@@ -99,9 +102,9 @@ def apply_effect(plan, effect, comparison=None, form=None):
     scenes[4]["video_prompt"] = f"{scenes[4]['video_prompt'].strip()} {ENDING}"
     shot = scenes[3]
     shot.update(
-        description=("10~16초 모델이 볼을 손으로 가볍게 감싸고 얼굴을 빛 쪽으로 들어 볼 윤곽을 따라 빛이 흐르는 모습"
+        description=("10~17초 모델이 볼을 손으로 가볍게 감싸고 얼굴을 빛 쪽으로 들어 볼 윤곽을 따라 빛이 흐르는 모습"
                      if (form.area, name) == ("face", "탄력")
-                     else f"10~16초 같은 모델의 얼굴을 유지하며 {form.spot_ko} 중심으로 {name} 표현"),
+                     else f"10~17초 같은 모델의 얼굴을 유지하며 {form.spot_ko} 중심으로 {name} 표현"),
         video_prompt=("One continuous close-up of the same model in the same background as the first frame, "
                       "full face centered and visible. "
                       + motif(name, form) + " Keep her identity, facial geometry, skin texture and lighting constant. "
@@ -109,7 +112,7 @@ def apply_effect(plan, effect, comparison=None, form=None):
     )
     if comparison:
         kind = COMPARISON.fullmatch(comparison.image_id)[1]
-        shot["description"] += (f" / 10~14초 전체 화면 유지, 얼굴 아래에 비교 원본을 겹침 [{comparison.image_id}] "
+        shot["description"] += (f" / 11~17초 전체 화면 유지, 얼굴 아래에 비교 원본을 겹침 [{comparison.image_id}] "
                                 f"({LABELS[kind]}) ({LEGAL_REVIEW})")
         shot["video_prompt"] += (" Keep the portrait full bleed with her chin above the upper 60% line. "
                                  "No panels or borders. The comparison will be overlaid in editing.")

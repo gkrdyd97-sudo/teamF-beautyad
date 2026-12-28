@@ -7,10 +7,11 @@ from pathlib import Path
 from app.creative.effects import COMPARISON, DURATIONS, comparison_for
 from app.video.overlay import CARD_BOTTOM, CARD_MAX, WIDTH, tools
 
-COMPARISON_WINDOW = (10, 14)
+# 효능 장면(10~17초) 안 11~17초, 6초. 원본의 글자를 읽을 시간(4초는 짧았다는 리뷰 반영, 12/28).
+COMPARISON_WINDOW = (11, 17)
 
 
-def prepare_comparison(request, directory):
+def prepare_comparison(request, directory, scale: float = 1.0):
     script = request.approved_script.script
     if not any("[comparison:" in scene.description for scene in script.scenes):
         return None
@@ -30,18 +31,23 @@ def prepare_comparison(request, directory):
     content = asset.read_bytes()
     if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("비교 원본 해시 불일치")
-    return comparison_layer(content, kind)
+    return comparison_layer(content, kind, scale)
 
 
-def comparison_layer(content: bytes, kind: str):
-    """비교 원본을 비율 유지해 줄인 카드 한 장(덧붙이는 문구 없음). 10~14초, 아래 UI 영역 위에 바닥을 맞춘다."""
+def comparison_layer(content: bytes, kind: str, scale: float = 1.0):
+    """비교 원본을 비율 유지해 줄인 카드 한 장(덧붙이는 문구 없음). 11~17초, 아래 UI 영역 위에 바닥을 맞춘다.
+    scale: 출력 배율(1080p면 1.5)."""
     from PIL import Image, ImageOps
 
     tools()
     with Image.open(BytesIO(content), formats=["PNG", "JPEG"]) as source:
-        photo = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGBA"), CARD_MAX)
-    card = Image.new("RGBA", (WIDTH, photo.height))
-    card.alpha_composite(photo, (WIDTH // 2 - photo.width // 2, 0))
+        photo = ImageOps.exif_transpose(source).convert("RGBA")
+    box = (round(CARD_MAX[0] * scale), round(CARD_MAX[1] * scale))
+    ratio = min(box[0] / photo.width, box[1] / photo.height)
+    photo = photo.resize((round(photo.width * ratio), round(photo.height * ratio)), Image.LANCZOS)
+    width = round(WIDTH * scale)
+    card = Image.new("RGBA", (width, photo.height))
+    card.alpha_composite(photo, (width // 2 - photo.width // 2, 0))
     out = BytesIO()
     card.save(out, "PNG")
-    return (out.getvalue(), CARD_BOTTOM - photo.height, *COMPARISON_WINDOW)
+    return (out.getvalue(), round(CARD_BOTTOM * scale) - photo.height, *COMPARISON_WINDOW)
