@@ -49,6 +49,9 @@ def check_production(provider_model: str | None, duration: int, aspect_ratio: st
         raise ValueError(f"지원하지 않는 화면 비율: {aspect_ratio}")
 
 
+END_IMAGE = re.compile(r"\[end_image:(packshot:[^\]\s]+)\]")
+
+
 class McpError(RuntimeError):
     pass
 
@@ -152,9 +155,17 @@ class HiggsfieldVideo:
         fixed = MODELS[script.provider_model][2]
         if request.reference_image_url is None:
             raise ValueError("image-to-video에는 승인된 첫 장면 이미지 필요")
+        medias = [{"role": "start_image", "value": str(request.reference_image_url)}]
+        end = END_IMAGE.search(script.scenes[-1].description)
+        if end:
+            # HITL 2에서 승인한 실제 제품 사진만 마지막 프레임으로 쓴다(라벨을 AI가 다시 그리지 않게).
+            image = next((i for i in request.verified_images if i.image_id == end[1]), None)
+            if image is None or str(image.image_url) == str(request.reference_image_url):
+                raise ValueError("마지막 프레임 제품 사진이 승인 이미지에 없음")
+            medias.append({"role": "end_image", "value": str(image.image_url)})
         return {"model": script.provider_model, "prompt": script.video_prompt,
                 "duration": script.duration_seconds, "aspect_ratio": script.aspect_ratio, **fixed,
-                "medias": [{"role": "start_image", "value": str(request.reference_image_url)}]}
+                "medias": medias}
 
     def submit_video(self, request: VideoRequest) -> VideoResult:
         """HITL 3 승인 요청(VideoRequest 검증 통과)만 받는다. 한 번만 보내고 재시도하지 않는다."""

@@ -95,6 +95,20 @@ class VideoServiceTest(unittest.TestCase):
             "aspect_ratio": "9:16", "mode": "image-to-video", "resolution": "720p",
             "medias": [{"role": "start_image", "value": IMG}]})
 
+    def test_packshot_sent_as_end_image(self):
+        request = make_request()
+        pack = request.verified_images[0].model_copy(update={"image_id": "packshot:front",
+                                                             "image_url": "https://example.com/pack.jpg"})
+        request.verified_images.append(pack)
+        request.approved_script.script.scenes[-1].description = "제품컷 [end_image:packshot:front]"
+        svc, _ = self.svc()
+        self.assertEqual(svc.build_params(request)["medias"],
+                         [{"role": "start_image", "value": IMG},
+                          {"role": "end_image", "value": "https://example.com/pack.jpg"}])
+        request.approved_script.script.scenes[-1].description = "제품컷 [end_image:packshot:missing]"
+        with self.assertRaisesRegex(ValueError, "승인 이미지에 없음"):
+            svc.build_params(request)
+
     def test_sse_response_is_parsed(self):
         svc, _ = self.svc(tool_reply({"results": [{"id": "job-hf-2"}]}, sse=True))
         self.assertEqual(svc.submit_video(make_request()).provider_task_id, "job-hf-2")

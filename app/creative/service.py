@@ -32,9 +32,19 @@ BANNED_PHRASES = (
     "치료", "재생", "개선", "완치", "처방", "의약", "약효", "염증", "여드름", "아토피", "피부염",
     "100%", "완벽", "영구", "부작용 없", "즉시 효과", "기적", "최고", "1위",
     "제가 써", "써봤", "사용해 봤", "사용해봤", "직접 써", "사용 전후", "before", "after",
+    # 피부 구조 변화·시술 대체로 읽히는 표현(의약품 오인, 기능성 범위 초과)
+    "피부 구조", "무너진", "꺼진", "콜라겐 채", "콜라겐 생성", "콜라겐 증가", "볼륨 채", "볼륨을 채",
+    "리프팅 효과", "시술", "필러", "주사",
 )
 # 기능성 인증 근거가 승인 특징에 있을 때만 허용되는 표현.
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
+
+# 첫 컷이 정지 사진처럼 나오지 않게 항상 붙인다.
+HOOK_MOTION = "She is already moving from the very first frame; no static pose or frozen still."
+# 승인된 실제 제품 사진(packshot:)을 마지막 프레임으로 지정할 때 마지막 컷에 붙인다.
+END_FRAME = ("Exactly one product. End on the provided product photo: "
+             "do not redraw, duplicate or change the label, logo or text.")
+NO_PACKSHOT = "실제 제품 사진(packshot:) 없음 · 마지막 컷 라벨이 AI로 그려져 깨질 수 있음"
 
 HANGUL = re.compile(r"[\uac00-\ud7a3]")
 MIN_SCENE_SECONDS = 3  # 영상 모델 대부분의 최소 생성 길이
@@ -50,6 +60,9 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
 6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
 7. 전후 사진·설명도를 효능 근거로 쓰지 않는다. 실제 인물의 피부 변화나 즉각적인 효과를 연출하지 않는다.
+8. 첫 컷(훅)은 첫 프레임부터 움직인다(정지 포즈 금지). 소비자 고민이나 궁금증을 화면 동작으로 보여주고,
+   subtitle에 고민 질문을 짧게 쓴다(예: '요즘 피부가 푸석해 보인다면?').
+9. 마지막 컷은 제품 1개만 보여준다. 라벨을 새로 그리지 않는다.
 JSON만 출력한다:
 {{"target": str, "hook": str, "hero_feature_id": str, "used_feature_ids": [str],
   "scenes": [{{"seconds": int, "description": str, "narration": str, "subtitle": str, "video_prompt": str}}]}}"""
@@ -192,6 +205,8 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
         errors.append(f"컷 길이 합계 {sum(seconds)}초 (필요 {duration}초)")
     if not str(plan.get("hook", "")).strip():
         errors.append("훅 없음")
+    if scenes and not str(scenes[0].get("subtitle", "")).strip():
+        errors.append("첫 컷 자막(고민 질문) 없음")
     korean = " ".join([str(plan.get("hook", ""))] +
                       [f"{s.get('narration', '')} {s.get('subtitle', '')} {s.get('description', '')}" for s in scenes])
     lowered = korean.lower()
@@ -220,7 +235,7 @@ def timeline_prompt(scenes: list[dict[str, Any]]) -> str:
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
     parts.append("Keep the same woman, outfit, lighting and product label in every shot. "
-                 "Avoid: face morphing, extra fingers, warped label, on-screen text, flicker.")
+                 "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker.")
     return " ".join(parts)
 
 
@@ -230,19 +245,23 @@ class BeautyCreative:
     # Kling 4.0(Higgsfield MCP)은 3~30초를 한 번에 만든다. 20초 약 50크레딧(초당 2.5, 생성 화면 확인값).
     def __init__(self, llm: LlmFn | None = None, *, duration: int = 20, scene_count: int = 5,
                  aspect_ratio: str = "9:16", provider_model: str = "kling4_0",
-                 credits_per_second: float = 2.5, credit_limit: int = 50, max_attempts: int = 2):
+                 credits_per_second: float = 2.5, credit_limit: int = 50, max_attempts: int = 2,
+                 allow_comparison: bool = True):
         self.llm = llm or openai_llm()
         self.duration, self.scene_count, self.aspect_ratio = duration, scene_count, aspect_ratio
         self.provider_model = provider_model
         self.credits_per_second, self.credit_limit = credits_per_second, credit_limit
         self.max_attempts = max_attempts
+        # 승인된 비교 사진(설명도·전후 사진)은 기본으로 넣는다. 필요하면 False로 끈다.
+        self.allow_comparison = allow_comparison
 
     def generate_script(self, product: Product, verified: list[VerifiedFeature], *,
                         verified_images: list[VerifiedImage], version: int, feedback: str = "",
                         previous: AdScript | None = None) -> AdScript:
         verified = [f for f in verified if f.product_id == product.product_id]
         approved = [i for i in verified_images if i.product_id == product.product_id]
-        images = [i for i in approved if not i.image_id.startswith("comparison:")]
+        images = [i for i in approved if not i.image_id.startswith(("comparison:", "packshot:"))]
+        packshot = next((i for i in approved if i.image_id.startswith("packshot:")), None)
         if not verified:
             raise ValueError("해당 상품의 승인 특징 없음")
         if not images:
@@ -256,7 +275,7 @@ class BeautyCreative:
         shades, reference = _shades(product, verified, images)
         effect = select_effect(verified) if not shades and (self.duration, self.scene_count) == (20, 5) else None
         count = len(DURATIONS) if effect else self.scene_count
-        comparison = comparison_for(approved, effect[0]) if effect else None
+        comparison = comparison_for(approved, effect[0]) if effect and self.allow_comparison else None
         layout = ("각 컷은 3초 이상 정수. 훅 → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. "
                   "4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.")
         if effect:
@@ -291,6 +310,13 @@ class BeautyCreative:
             raise ValueError("LLM 대본 검증 실패: " + "; ".join(errors))
 
         scenes = plan["scenes"]
+        scenes[0]["video_prompt"] = f"{scenes[0]['video_prompt'].strip()} {HOOK_MOTION}"
+        last = scenes[-1]
+        if packshot:
+            last["video_prompt"] = f"{last['video_prompt'].strip()} {END_FRAME}"
+            last["description"] = f"{last['description'].strip()} [end_image:{packshot.image_id}]"
+        else:
+            last["description"] = f"{last['description'].strip()} ({NO_PACKSHOT})"
         return AdScript(
             product_id=product.product_id, version=version,
             target=str(plan.get("target") or "20대 여성").strip(),

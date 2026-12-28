@@ -83,6 +83,11 @@ class CreativeServiceTest(unittest.TestCase):
                                          verified_images=[extra, *IMAGES], version=1)
             self.assertEqual(script.reference_image_url, IMAGES[0].image_url)
             self.assertEqual(image_id in script.scenes[3].description, included)
+            # 기본은 포함. allow_comparison=False면 비교 사진을 넣지 않는다.
+            svc, _ = self.make(plan, allow_comparison=False)
+            script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
+                                         verified_images=[extra, *IMAGES], version=1)
+            self.assertNotIn("comparison:", script.scenes[3].description)
             self.assertNotIn(image_id, script.video_prompt)
 
     def test_effect_requires_matching_approval_and_timing(self):
@@ -149,6 +154,36 @@ class CreativeServiceTest(unittest.TestCase):
         llm = FakeLlm(*plans)
         opts = {"duration": 20, "scene_count": 5, "credit_limit": 60, **kw}
         return BeautyCreative(llm, **opts), llm
+
+    def test_structural_and_procedure_claims_rejected(self):
+        for phrase in ["무너진 피부 구조", "PDLLA로 꽉 찬 콜라겐 채움", "꺼진 볼륨감", "시술 없이 리프팅 효과"]:
+            plan = copy.deepcopy(PLAN)
+            plan["scenes"][3]["subtitle"] = phrase
+            self.assertTrue(any("금지 표현" in e for e in validate_plan(plan, FEATURES, duration=20, scene_count=5)),
+                            phrase)
+
+    def test_hook_moves_and_shows_concern_subtitle(self):
+        plan = copy.deepcopy(PLAN)
+        plan["scenes"][0]["subtitle"] = " "
+        self.assertIn("첫 컷 자막(고민 질문) 없음", validate_plan(plan, FEATURES, duration=20, scene_count=5))
+        svc, llm = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertIn("no static pose", script.scenes[0].video_prompt)
+        self.assertIn("[0-3s]", script.video_prompt)
+        self.assertIn("정지 포즈 금지", llm.calls[0][0])
+
+    def test_packshot_becomes_end_frame_not_start_frame(self):
+        pack = IMAGES[0].model_copy(update={"image_id": "packshot:front",
+                                            "image_url": "https://example.com/pack.jpg"})
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=[pack, *IMAGES], version=1)
+        self.assertEqual(script.reference_image_url, IMAGES[0].image_url)
+        self.assertIn("[end_image:packshot:front]", script.scenes[-1].description)
+        self.assertIn("Exactly one product", script.scenes[-1].video_prompt)
+        self.assertIn("duplicate products", script.video_prompt)
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertIn("실제 제품 사진(packshot:) 없음", script.scenes[-1].description)
 
     def test_valid_plan_becomes_contract_script(self):
         svc, llm = self.make(PLAN)
