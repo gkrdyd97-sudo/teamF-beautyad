@@ -1,11 +1,13 @@
 """합본 비교 이미지 한 장을 재생성하지 않고 승인된 구간에 합성한다."""
 import hashlib
 import os
+from io import BytesIO
 from pathlib import Path
-import subprocess
-import tempfile
 
-from app.creative.effects import COMPARISON, DURATIONS, LABELS, NOTICE, comparison_for
+from app.creative.effects import COMPARISON, DURATIONS, LABELS, comparison_for
+from app.video.overlay import CARD_MAX, CARD_Y, WIDTH, tools
+
+COMPARISON_WINDOW = (10, 14)
 
 
 def prepare_comparison(request, directory):
@@ -28,44 +30,21 @@ def prepare_comparison(request, directory):
     content = asset.read_bytes()
     if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("비교 원본 해시 불일치")
+    return comparison_layer(content, kind)
+
+
+def comparison_layer(content: bytes, kind: str):
+    """비교 원본을 비율 유지해 줄이고 위에 구분 문구(설명도/사진)를 붙인 카드 한 장. 10~14초에 표시."""
     from PIL import Image, ImageDraw, ImageFont, ImageOps
-    from io import BytesIO
-    from imageio_ffmpeg import get_ffmpeg_exe
 
-    ffmpeg = get_ffmpeg_exe()
-    font = ImageFont.truetype(os.environ.get("TEAMF_KOREAN_FONT", "C:/Windows/Fonts/malgunbd.ttf"), 29)
+    _, font_path = tools()
+    font = ImageFont.truetype(font_path, 30)
     with Image.open(BytesIO(content), formats=["PNG", "JPEG"]) as source:
-        photo = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGBA"), (456, 282))
-    directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=directory) as tmp:
-        card = Image.new("RGBA", (720, 56 + photo.height))
-        card.alpha_composite(photo, (360-photo.width//2, 56))
-        style = dict(font=font, fill="white", anchor="mm", stroke_width=2, stroke_fill="#151624")
-        ImageDraw.Draw(card).text((360, 25), LABELS[kind], **style)
-        card.save(Path(tmp)/"card.png")
-        note = Image.new("RGBA", (720, 92))
-        ImageDraw.Draw(note).text((360, 46), NOTICE, **style)
-        note.save(Path(tmp)/"note.png")
-        return ffmpeg, (Path(tmp)/"card.png").read_bytes(), (Path(tmp)/"note.png").read_bytes()
-
-
-def render_comparison(path, overlay):
-    ffmpeg, card, note = overlay
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        root = Path(tmp)
-        (root/"card.png").write_bytes(card)
-        (root/"note.png").write_bytes(note)
-        result = root/"result.mp4"
-        filters = ("[0:v]scale=720:1280:force_original_aspect_ratio=increase,"
-                   "crop=720:1280,setsar=1[base];"
-                   "[base][2:v]overlay=0:1090:enable='gte(t,7)*lt(t,10)+gte(t,14)*lt(t,16)'[marked];"
-                   "[marked][1:v]overlay=0:832:enable='gte(t,10)*lt(t,14)'[out]")
-        subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(path),
-                        "-i", str(root/"card.png"), "-i", str(root/"note.png"),
-                        "-filter_complex", filters, "-map", "[out]", "-map", "0:a?",
-                        "-c:a", "copy", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart", str(result)], check=True, timeout=180)
-        with result.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        result.replace(path)
-        return digest
+        photo = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGBA"), CARD_MAX)
+    card = Image.new("RGBA", (WIDTH, 56 + photo.height))
+    card.alpha_composite(photo, (WIDTH // 2 - photo.width // 2, 56))
+    ImageDraw.Draw(card).text((WIDTH // 2, 26), LABELS[kind], font=font, fill="white", anchor="mm",
+                              stroke_width=3, stroke_fill="#151624")
+    out = BytesIO()
+    card.save(out, "PNG")
+    return (out.getvalue(), CARD_Y, *COMPARISON_WINDOW)

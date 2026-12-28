@@ -50,29 +50,31 @@ class FakeLlm:
 
 class CreativeServiceTest(unittest.TestCase):
     def test_effect_timeline_and_disclosure(self):
-        for effect, motif in [("탄력", "spring back naturally"), ("보습", "dewy finish"),
+        for effect, motif in [("탄력", "highlight glides along her firm cheek"), ("보습", "dewy finish"),
                               ("진정", "relaxes her expression"), ("광채", "cheekbone")]:
             with self.subTest(effect=effect):
                 feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
                 plan = copy.deepcopy(PLAN)
-                plan["scenes"].insert(3, plan["scenes"][3].copy())
-                for scene, seconds in zip(plan["scenes"], [2, 2, 3, 9, 2, 2]):
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
                     scene["seconds"] = seconds
                 svc, llm = self.make(plan)
                 script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
                                              verified_images=IMAGES, version=1)
-                self.assertIn("6개", llm.calls[0][0])
-                self.assertIn("[7-16s] One continuous close-up", script.video_prompt)
+                self.assertIn("5개", llm.calls[0][0])
+                self.assertIn("[10-16s] One continuous close-up", script.video_prompt)
+                self.assertIn("pea-sized amount", script.scenes[2].video_prompt)
+                self.assertIn("smiles softly", script.scenes[4].video_prompt)
+                self.assertTrue(all(s.seconds >= 3 for s in script.scenes))
                 self.assertIn(motif, script.scenes[3].video_prompt)
                 self.assertIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
-                self.assertIn("[18-20s]", script.video_prompt)
+                self.assertIn("[16-20s]", script.video_prompt)
+                self.assertIn("not oily or sweaty", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
 
     def test_comparison_only_for_matching_effect_and_ad_permission(self):
         feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})
         plan = copy.deepcopy(PLAN)
-        plan["scenes"].insert(3, plan["scenes"][3].copy())
-        for scene, seconds in zip(plan["scenes"], [2, 2, 3, 9, 2, 2]):
+        for scene, seconds in zip(plan["scenes"], [3, 3, 4, 6, 4]):
             scene["seconds"] = seconds
         for role, included in [("ad:diagram:F2", True), ("ad:photo:F2", True),
                                ("ad:diagram:F1", False), ("internal:diagram:F2", False)]:
@@ -93,9 +95,7 @@ class CreativeServiceTest(unittest.TestCase):
     def test_effect_requires_matching_approval_and_timing(self):
         feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})
         plan = copy.deepcopy(PLAN)
-        plan["scenes"].append(plan["scenes"][0].copy())
-        for scene, seconds in zip(plan["scenes"], [3, 3, 5, 4, 3, 2]):
-            scene["seconds"] = seconds
+        # 5컷·합계 20초지만 효능 컷 순서(3,3,4,6,4)가 아님
         svc, _ = self.make(plan, max_attempts=1)
         with self.assertRaisesRegex(ValueError, "시각화 컷 길이"):
             svc.generate_script(PRODUCT, FEATURES[:1]+[feature]+FEATURES[2:], verified_images=IMAGES, version=1)

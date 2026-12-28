@@ -22,7 +22,8 @@ from typing import Any
 import httpx
 
 from app.shared.schemas import VideoRequest, VideoResult
-from app.video.comparison import prepare_comparison, render_comparison
+from app.video.comparison import COMPARISON_WINDOW, prepare_comparison
+from app.video.overlay import caption_layers, render, tools
 
 MCP_URL = "https://mcp.higgsfield.ai/mcp"
 PROTOCOL_VERSION = "2025-06-18"
@@ -140,7 +141,7 @@ class HiggsfieldMcp:
 
 class HiggsfieldVideo:
     def __init__(self, mcp: HiggsfieldMcp | None = None, *, download_client: httpx.Client | None = None,
-                 download_dir: str | Path | None = None, status_attempts: int = 2):
+                 download_dir: str | Path | None = None, status_attempts: int = 2, captions: bool = True):
         self.mcp = mcp or HiggsfieldMcp()
         self.download_client = download_client or self.mcp.client
         self.download_dir = Path(download_dir or Path(tempfile.gettempdir()) / "beauty-videos")
@@ -148,6 +149,8 @@ class HiggsfieldVideo:
         self._submitted: dict[str, VideoResult] = {}
         self._estimated: dict[str, int] = {}
         self._overlays = {}
+        # 완료 영상에 컷별 자막과 'AI 생성 · 가상인물' 표시를 넣는다. 테스트 등에서만 끈다.
+        self.captions = captions
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -172,9 +175,16 @@ class HiggsfieldVideo:
         if request.operation_id in self._submitted:
             return self._submitted[request.operation_id]
         params = self.build_params(request)
-        overlay = prepare_comparison(request, self.download_dir)
-        if overlay:
-            self._overlays[request.operation_id] = overlay
+        # 합성 준비는 제출 전에 끝낸다. 도구·자료가 없으면 비용을 쓰기 전에 멈춘다.
+        layers = []
+        card = prepare_comparison(request, self.download_dir)
+        if card:
+            layers.append(card)
+        if self.captions:
+            layers += caption_layers(request.approved_script.script, tools()[1],
+                                     busy=COMPARISON_WINDOW if card else None)
+        if layers:
+            self._overlays[request.operation_id] = (tools()[0], layers)
         self._estimated[request.operation_id] = request.approved_script.script.estimated_credits
 
         def unknown(code: str) -> VideoResult:
@@ -236,9 +246,9 @@ class HiggsfieldVideo:
         try:
             path, sha = self._download(operation_id, url)
             if operation_id in self._overlays:
-                sha = render_comparison(path, self._overlays[operation_id])
+                sha = render(path, *self._overlays[operation_id])
         except subprocess.SubprocessError:
-            return result("UNKNOWN", error_code="COMPARISON_RENDER_FAILED")
+            return result("UNKNOWN", error_code="OVERLAY_RENDER_FAILED")
         except (httpx.HTTPError, OSError, ValueError):
             return result("UNKNOWN", error_code="DOWNLOAD_FAILED")
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,

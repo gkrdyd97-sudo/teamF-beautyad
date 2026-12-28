@@ -26,7 +26,7 @@ class VideoGraphTest(unittest.TestCase):
             httpx.Response(200, content=b"test-video"))
         client = httpx.Client(transport=httpx.MockTransport(self.server))
         self.addCleanup(client.close)
-        service = HiggsfieldVideo(HiggsfieldMcp(client, token="test"), download_dir=tmp.name)
+        service = HiggsfieldVideo(HiggsfieldMcp(client, token="test"), download_dir=tmp.name, captions=False)
         creative = BeautyCreative(llm=lambda *_: dict(PLAN, hero_feature_id="F001", used_feature_ids=["F001"]))
         self.workflow = Workflow(creative=creative, video=service)
         self.addCleanup(self.workflow.close)

@@ -25,7 +25,8 @@ LlmFn = Callable[[str, str], dict[str, Any]]
 
 # 모든 컷에 붙는 공통 화면 문장. 컷마다 화면 느낌을 맞춘다.
 LOOK = ("Photorealistic K-beauty commercial, natural skin texture with visible pores, "
-        "soft diffused daylight, 85mm lens, shallow depth of field, vertical 9:16")
+        "satin healthy finish, not oily or sweaty, soft diffused daylight, 85mm lens, "
+        "shallow depth of field, vertical 9:16, frontal to three-quarter angles only, no full profile")
 
 # 화장품 광고에서 쓰면 안 되는 표현(의약품 오인, 효과 보장, 경험담, 비교). 대본·자막·훅에 적용.
 BANNED_PHRASES = (
@@ -58,6 +59,7 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
 4. 구성: 9:16 세로, 총 {duration}초, 컷 {scene_count}개. {layout}
 5. narration·subtitle·hook·description은 한국어. video_prompt는 영어로, 화면에 보이는 것만 쓴다(효능 문구·글자 금지).
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
+   바르는 장면은 얼굴이 보이는 거리에서 적은 양을 얇게 펴 바른다(초근접·두꺼운 흰 크림 금지).
 6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
 7. 전후 사진·설명도를 효능 근거로 쓰지 않는다. 실제 인물의 피부 변화나 즉각적인 효과를 연출하지 않는다.
 8. 첫 컷(훅)은 첫 프레임부터 움직인다(정지 포즈 금지). 소비자 고민이나 궁금증을 화면 동작으로 보여주고,
@@ -198,7 +200,7 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     if len(scenes) != scene_count:
         errors.append(f"컷 수 {len(scenes)}개 (필요 {scene_count}개)")
     seconds = [s.get("seconds") for s in scenes]
-    minimum = 2 if effect_cut else MIN_SCENE_SECONDS
+    minimum = MIN_SCENE_SECONDS
     if any(type(x) is not int or x < minimum for x in seconds):
         errors.append(f"컷 길이는 {minimum}초 이상 정수여야 함")
     elif sum(seconds) != duration:
@@ -235,7 +237,8 @@ def timeline_prompt(scenes: list[dict[str, Any]]) -> str:
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
     parts.append("Keep the same woman, outfit, lighting and product label in every shot. "
-                 "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker.")
+                 "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker, "
+                 "oily or sweaty skin, thick white cream.")
     return " ".join(parts)
 
 
@@ -280,8 +283,8 @@ class BeautyCreative:
                   "4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.")
         if effect:
             layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
-                      "고민 2초 → 제품 소개 2초 → 도포 3초 → 모델 얼굴 클로즈업 9초 → 모델 미소 2초 → 제품컷 2초. "
-                      "4컷은 같은 모델을 계속 보여준다. 탄력은 볼을 가볍게 눌렀다 놓는 동작으로 표현한다. "
+                      "고민 3초 → 제품 소개 3초 → 바르기 4초 → 모델 얼굴 클로즈업 6초 → 미소 짓는 모델과 제품 4초. "
+                      "4컷은 같은 모델을 계속 보여준다. 탄력은 볼을 손으로 감싸고 빛이 윤곽을 따라 흐르는 동작으로 표현한다. "
                       "생체 변화나 제품 효과를 단정하지 않는다.")
             if comparison:
                 layout += " 10~14초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."

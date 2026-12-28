@@ -79,7 +79,7 @@ class VideoServiceTest(unittest.TestCase):
         server = FakeServer(*replies)
         client = httpx.Client(transport=httpx.MockTransport(server))
         mcp = HiggsfieldMcp(client, token="test-token")
-        return HiggsfieldVideo(mcp, download_dir=self.tmp.name), server
+        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False), server
 
     def test_submit_calls_generate_video_with_approved_prompt(self):
         svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))

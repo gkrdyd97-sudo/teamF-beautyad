@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from app.creative.effects import DURATIONS
-from app.video.comparison import prepare_comparison, render_comparison
+from app.video.comparison import prepare_comparison
+from app.video.overlay import render, tools
 from tests.test_video_service import make_request
 
 
@@ -43,19 +44,17 @@ class ComparisonTest(unittest.TestCase):
             Image.new("RGB", (240, 120), "red").save(png)
             digest = hashlib.sha256(png.read_bytes()).hexdigest()
             png.rename(root / digest)
-            overlay = prepare_comparison(comparison_request(digest), root)
+            card = prepare_comparison(comparison_request(digest), root)
+            self.assertEqual(card[1:], (790, 10, 14))
+            ffmpeg = tools()[0]
             video = root / "test.mp4"
-            ff = [overlay[0], "-loglevel", "error"]
+            ff = [ffmpeg, "-loglevel", "error"]
             subprocess.run(ff + ["-f", "lavfi", "-i", "color=blue:s=180x320:r=2:d=20", str(video)], check=True)
-            self.assertEqual(render_comparison(video, overlay), hashlib.sha256(video.read_bytes()).hexdigest())
-            upper = subprocess.check_output(ff + ["-i", str(video), "-vf", "crop=2:2:360:640,scale=1:1",
-                                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            self.assertEqual(len(upper), 40*3)
-            self.assertTrue(all(blue > 180 for blue in upper[2::3]))
-            edge = subprocess.check_output(ff + ["-i", str(video), "-vf", "crop=2:2:30:1100,scale=1:1",
-                                                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            self.assertTrue(all(blue > 180 for blue in edge[2::3]))
-            pixels = subprocess.check_output(ff + ["-i", str(video), "-vf", "crop=2:2:360:1050,scale=1:1",
-                                                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            self.assertEqual([i/2 for i, red in enumerate(pixels[::3]) if red > 180],
+            self.assertEqual(render(video, ffmpeg, [card]), hashlib.sha256(video.read_bytes()).hexdigest())
+            def pixel(x, y):
+                return subprocess.check_output(ff + ["-i", str(video), "-vf", f"crop=2:2:{x}:{y},scale=1:1",
+                                                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            self.assertTrue(all(blue > 180 for blue in pixel(360, 640)[2::3]))   # 얼굴 영역은 가리지 않음
+            self.assertTrue(all(blue > 180 for blue in pixel(360, 1100)[2::3]))  # 아래 20% UI 영역 비움
+            self.assertEqual([i/2 for i, red in enumerate(pixel(360, 950)[::3]) if red > 180],
                              [10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5])
