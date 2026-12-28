@@ -1,7 +1,7 @@
 """B 담당: HITL 3 승인 이후 Higgsfield MCP로 영상 생성 요청과 상태 조회. 최종 저장(Drive 등)은 C.
 
 - 서버: https://mcp.higgsfield.ai/mcp (MCP Streamable HTTP, JSON-RPC). 도구 `generate_video`, `job_status`.
-- 인증: OAuth 액세스 토큰을 환경변수 HIGGSFIELD_MCP_TOKEN에서만 읽는다. 저장소·로그에 남기지 않는다.
+- 인증: OAuth 토큰 공급자 또는 HIGGSFIELD_MCP_TOKEN을 사용한다. 저장소·로그에 남기지 않는다.
 - MCP `generate_video`에는 중복 방지 키가 없다. 그래서 제출은 재시도하지 않는다.
   응답을 못 받으면 생성 여부를 모르므로 UNKNOWN으로 넘기고 운영자가 기존 작업을 확인한다.
   같은 프로세스 안에서는 operation_id별 결과를 기억해 두 번 보내지 않는다(그래프 측 operation 장부와 이중 방지).
@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -54,14 +55,24 @@ class HiggsfieldMcp:
     """최소 MCP 클라이언트: initialize 후 tools/call. 응답은 JSON 또는 SSE 모두 처리."""
 
     def __init__(self, client: httpx.Client | None = None, *, url: str = MCP_URL,
-                 token: str | None = None, timeout: float = 60.0):
+                 token: str | None = None, timeout: float = 60.0,
+                 token_provider: Callable[[], str] | None = None):
+        if token_provider and url != MCP_URL:
+            raise ValueError("OAuth requires the Higgsfield MCP endpoint")
+        self._token_provider = token_provider
         self.client = client or httpx.Client(timeout=timeout)
         self.url, self._token = url, token
         self._session: str | None = None
         self._next_id = 0
 
     def _headers(self) -> dict[str, str]:
-        token = self._token or os.environ.get("HIGGSFIELD_MCP_TOKEN", "")
+        if self._token_provider:
+            try:
+                token = self._token_provider()
+            except Exception as exc:
+                raise McpError("AUTH_LOGIN_REQUIRED") from exc
+        else:
+            token = self._token or os.environ.get("HIGGSFIELD_MCP_TOKEN", "")
         if not token:
             raise RuntimeError("HIGGSFIELD_MCP_TOKEN 미설정")
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
@@ -152,14 +163,18 @@ class HiggsfieldVideo:
         def unknown(code: str) -> VideoResult:
             return VideoResult(operation_id=request.operation_id, video_version=request.video_version,
                                status="UNKNOWN", error_code=code)
+        # 응답 유실 시 같은 작업을 다시 제출하지 않는다.
+        self._submitted[request.operation_id] = unknown("SUBMISSION_UNKNOWN")
         try:
             data = self.mcp.call_tool("generate_video", {"params": params})
         except McpError as exc:
             code = str(exc)
             if code.startswith("AUTH_") or code.startswith("RPC_ERROR"):
                 # 서버가 요청을 받기 전에 거절: 생성되지 않음
-                return VideoResult(operation_id=request.operation_id, video_version=request.video_version,
-                                   status="FAILED", error_code=f"SUBMIT_REJECTED_{code.split()[0]}")
+                self._submitted[request.operation_id] = VideoResult(
+                    operation_id=request.operation_id, video_version=request.video_version,
+                    status="FAILED", error_code=f"SUBMIT_REJECTED_{code.split()[0]}")
+                return self._submitted[request.operation_id]
             return unknown("SUBMISSION_UNKNOWN")
         except (httpx.HTTPError, ValueError):
             return unknown("SUBMISSION_UNKNOWN")

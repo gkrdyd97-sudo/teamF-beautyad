@@ -49,7 +49,7 @@ Mock(`mock.py`)과 공통 계약은 바꾸지 않았다.
 
 ## 영상 생성 (`submit_video`, `get_video_status`)
 - 서버 `https://mcp.higgsfield.ai/mcp` (MCP Streamable HTTP). 도구 `generate_video`, `job_status`.
-- 인증: OAuth 액세스 토큰 `HIGGSFIELD_MCP_TOKEN` (환경변수만, 커밋 금지).
+- 인증은 아래 OAuth 공급자 또는 기존 환경변수 `HIGGSFIELD_MCP_TOKEN`을 사용한다.
 - 제출 입력 예:
   ```json
   {"params": {"model": "kling4_0", "prompt": "<승인된 video_prompt>", "duration": 20,
@@ -62,16 +62,50 @@ Mock(`mock.py`)과 공통 계약은 바꾸지 않았다.
   failed/nsfw/canceled → `FAILED`, ID 불일치·조회 오류 → `UNKNOWN`. 조회는 최대 2번, 새 영상을 만들지 않는다.
 
 ## 임시값과 미해결 사항 (팀 합의 필요)
-- **토큰 발급·갱신**: Higgsfield MCP OAuth 토큰을 어떻게 받아 환경변수에 넣을지 정해야 한다.
-  `.env.example`에 `HIGGSFIELD_MCP_TOKEN=` 추가가 필요하다(C 담당 파일).
+- **운영 인증**은 실행 계정별로 설정한다. 로컬 Windows 자격 증명은 학용님 서버나 Docker에 복사되지 않는다.
 - **크레딧**: 응답에서 사용 크레딧을 확인하지 못했다. `used_credits`는 예상 크레딧이다. Kling 4.0 20초 약 50크레딧(초당 2.5, 생성 화면 확인값), 한도 50.
 - **첫 장면 이미지**: 계약상 승인된 상품 이미지여야 한다(`VideoRequest` 검증).
   사람 모델 얼굴 이미지를 쓰려면 계약 변경 또는 HITL 2 이미지 목록에 넣는 방식을 합의해야 한다.
 - **MCP 응답 형식**: `results[0].id`, `job.status`, `results.rawUrl`은 이전 n8n 연동에서 쓰던 형식이다.
   실제 토큰으로 한 번 확인한 뒤 고정해야 한다.
-- 실제 호출 시험은 하지 않았다(토큰·비용 승인 전).
+- 로컬 Windows에서 OAuth 로그인 후 실제 MCP 도구 목록을 조회해 `generate_video(params)`, `job_status(jobId)`, `estimate_video_cost(params)`의 입력 필드를 확인했다. 실제 영상 생성, 다운로드, 비용 검증은 아직 진행하지 않았다.
 
 ## 실행
+
+### 로컬 OAuth 연결
+
+실행할 Windows 계정에서 아래 명령을 사용한다. 첫 로그인은 공개 클라이언트를 등록하고 브라우저에서 동의를 받는다.
+콜백은 127.0.0.1 포트 48931에서 5분간 대기한다. 토큰은 Windows 자격 증명 관리자에 저장한다.
+갱신 토큰이 발급된 경우 만료 60초 전부터 다음 요청 시 갱신한다. 갱신이 거절되면 다시 로그인한다.
+공용 의존성을 변경하지 않도록 keyring은 uv 실행 시 추가한다.
+
+```powershell
+uv run --locked --with keyring python -m app.video.oauth login
+uv run --locked --with keyring python -m app.video.oauth check
+```
+
+`check`는 MCP 도구 목록과 최상위 인자 이름만 확인한다. 영상 생성이나 결과 조회를 실행하지 않는다.
+
+### C 담당자 연결 예시
+
+```python
+from app.creative.service import BeautyCreative
+from app.orchestration.workflow import Workflow
+from app.video.oauth import access_token
+from app.video.service import HiggsfieldMcp, HiggsfieldVideo
+
+mcp = HiggsfieldMcp(token_provider=access_token)
+workflow = Workflow(creative=BeautyCreative(), video=HiggsfieldVideo(mcp))
+```
+
+위 예시는 B 서비스 주입만 보여준다. 기본 API는 여전히 Mock이다. 실제 대본에는 OPENAI_API_KEY가 필요하다.
+실제 실행 전 승인된 이미지와 비용 한도, 운영 DB와 작업 장부를 설정한다.
+현재 그래프는 대기 없이 최대 3회 조회하므로 C 담당자가 실제 조회 간격과 종료 시각을 설정해야 한다.
+생성 요청이 불명확하면 기존 작업을 확인하고 자동 재제출하지 않는다. 그래프의 작업 장부가 재시작 이후 중복을 차단해야 한다.
+현재 used_credits는 추정치이므로 실제 청구로 기록하지 않는다. 실제 비용을 확인하지 못하면 별도 표시하거나
+수동 확인으로 넘기도록 C와 합의한다. 영상 완료 여부는 모의 테스트와 별도로 검증한다.
+
+### 모의 테스트
 ```bash
 uv run --locked python -m unittest discover -v
 ```

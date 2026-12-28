@@ -110,6 +110,7 @@ class VideoServiceTest(unittest.TestCase):
         result = svc.submit_video(make_request())
         self.assertEqual((result.status, result.provider_task_id, result.error_code),
                          ("UNKNOWN", None, "SUBMISSION_UNKNOWN"))
+        self.assertEqual(svc.submit_video(make_request()), result)
         self.assertEqual(len(server.calls), 1)
 
     def test_auth_rejection_is_failed(self):
