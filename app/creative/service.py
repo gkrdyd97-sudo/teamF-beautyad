@@ -181,7 +181,7 @@ def _feature_payload(product: Product, verified: list[VerifiedFeature], images: 
     return json.dumps(data, ensure_ascii=False)
 
 
-def openai_llm(model: str = "gpt-4.1-mini", timeout: float = 60.0) -> LlmFn:
+def openai_llm(model: str = "gpt-6-luna", timeout: float = 60.0) -> LlmFn:
     """OpenAI Responses API를 httpx로 호출한다. 키는 환경변수에서만 읽는다."""
     def call(system: str, user: str) -> dict[str, Any]:
         key = os.environ.get("OPENAI_API_KEY", "")

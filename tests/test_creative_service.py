@@ -260,6 +260,7 @@ class CreativeServiceTest(unittest.TestCase):
                 {"type": "message", "content": [{"type": "output_text", "text": "{\"ok\": 1}"}]}]})
         with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), patch("httpx.post", side_effect=post):
             self.assertEqual(openai_llm()("system", "대본을 써라"), {"ok": 1})
+        self.assertEqual(sent["model"], "gpt-6-luna")
         self.assertIn("json", sent["input"].lower())
 
     def test_narration_must_fit_scene_length(self):
