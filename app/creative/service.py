@@ -41,10 +41,16 @@ BANNED_PHRASES = (
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
 
 # 첫 컷이 정지 사진처럼 나오지 않게 항상 붙인다.
-HOOK_MOTION = "She is already moving from the very first frame; no static pose or frozen still."
-# 승인된 실제 제품 사진(packshot:)을 마지막 프레임으로 지정할 때 마지막 컷에 붙인다.
-END_FRAME = ("Exactly one product. End on the provided product photo: "
-             "do not redraw, duplicate or change the label, logo or text.")
+HOOK_MOTION = ("She is already moving from the very first frame, eyes open with a slightly concerned look; "
+               "no static pose or frozen still.")
+# 마지막 2초는 편집에서 실제 제품 사진(packshot:)으로 바꾼다. 영상 모델은 제품 단독 장면을 만들지 않는다.
+# (2차 시험에서 end_image를 쓰자 얼굴→제품이 겹쳐 녹는 전환이 생겼다.)
+END_FRAME = "Exactly one product. No product-only shot; she keeps holding it until the last frame."
+END_CARD_SECONDS = 2
+# 제품 형태 고정: 모든 영상에 붙이고, 승인된 제품 요소(element:)가 있으면 그것과 똑같이 그리게 한다.
+PRODUCT_LOCK = ("Exactly one product, identical in every shot: same shape, proportions, cap, colors and label layout; "
+                "never bend, squeeze, resize, redesign, duplicate or morph it.")
+ELEMENT_LOCK = "The product always matches the provided product reference element exactly."
 NO_PACKSHOT = "실제 제품 사진(packshot:) 없음 · 마지막 컷 라벨이 AI로 그려져 깨질 수 있음"
 
 HANGUL = re.compile(r"[\uac00-\ud7a3]")
@@ -59,7 +65,8 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
 4. 구성: 9:16 세로, 총 {duration}초, 컷 {scene_count}개. {layout}
 5. narration·subtitle·hook·description은 한국어. video_prompt는 영어로, 화면에 보이는 것만 쓴다(효능 문구·글자 금지).
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
-   바르는 장면은 얼굴이 보이는 거리에서 적은 양을 얇게 펴 바른다(초근접·두꺼운 흰 크림 금지).
+   바르는 장면은 얼굴이 보이는 거리에서 크림을 손끝에 짜서 손가락으로 얇게 펴 바른다
+   (튜브 끝으로 직접 바르기·초근접·두꺼운 흰 크림 금지). 제품을 든 손은 가슴 높이에서 자연스럽게.
 6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
 7. 전후 사진·설명도를 효능 근거로 쓰지 않는다. 실제 인물의 피부 변화나 즉각적인 효과를 연출하지 않는다.
 8. 첫 컷(훅)은 첫 프레임부터 움직인다(정지 포즈 금지). 소비자 고민이나 궁금증을 화면 동작으로 보여주고,
@@ -176,7 +183,9 @@ def openai_llm(model: str = "gpt-4.1-mini", timeout: float = 60.0) -> LlmFn:
             raise RuntimeError("OPENAI_API_KEY 미설정")
         resp = httpx.post("https://api.openai.com/v1/responses", timeout=timeout,
                           headers={"Authorization": f"Bearer {key}"},
-                          json={"model": model, "store": False, "instructions": system, "input": user,
+                          # json_object 형식은 input에 'json' 단어가 있어야 한다(없으면 400, 12/28 실제 호출로 확인).
+                          json={"model": model, "store": False, "instructions": system,
+                                "input": f"{user}\n\n결과는 위 형식의 JSON 객체 하나로만 답한다.",
                                 "text": {"format": {"type": "json_object"}}})
         resp.raise_for_status()
         body = resp.json()
@@ -236,7 +245,8 @@ def timeline_prompt(scenes: list[dict[str, Any]]) -> str:
     for s in scenes:
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
-    parts.append("Keep the same woman, outfit, lighting and product label in every shot. "
+    parts.append("Keep the same woman, outfit, background, lighting and product label in every shot; "
+                 "never change location. "
                  "Avoid: face morphing, extra fingers, warped label, duplicate products, on-screen text, flicker, "
                  "oily or sweaty skin, thick white cream.")
     return " ".join(parts)
@@ -263,7 +273,8 @@ class BeautyCreative:
                         previous: AdScript | None = None) -> AdScript:
         verified = [f for f in verified if f.product_id == product.product_id]
         approved = [i for i in verified_images if i.product_id == product.product_id]
-        images = [i for i in approved if not i.image_id.startswith(("comparison:", "packshot:"))]
+        images = [i for i in approved if not i.image_id.startswith(("comparison:", "packshot:", "element:"))]
+        element = next((i for i in approved if i.image_id.startswith("element:")), None)
         packshot = next((i for i in approved if i.image_id.startswith("packshot:")), None)
         if not verified:
             raise ValueError("해당 상품의 승인 특징 없음")
@@ -317,7 +328,8 @@ class BeautyCreative:
         last = scenes[-1]
         if packshot:
             last["video_prompt"] = f"{last['video_prompt'].strip()} {END_FRAME}"
-            last["description"] = f"{last['description'].strip()} [end_image:{packshot.image_id}]"
+            last["description"] = (f"{last['description'].strip()} [end_card:{packshot.image_id}] "
+                                   f"(마지막 {END_CARD_SECONDS}초 실제 제품 사진)")
         else:
             last["description"] = f"{last['description'].strip()} ({NO_PACKSHOT})"
         return AdScript(
@@ -329,7 +341,7 @@ class BeautyCreative:
             scenes=[Scene(seconds=s["seconds"],
                           description=f"{s['description'].strip()} | 자막: {s.get('subtitle', '').strip()}",
                           video_prompt=f"{LOOK}. {s['video_prompt'].strip()}") for s in scenes],
-            video_prompt=timeline_prompt(scenes),
+            video_prompt=" ".join([timeline_prompt(scenes), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
             duration_seconds=self.duration, aspect_ratio=self.aspect_ratio,
             reference_image_url=reference.image_url, provider_model=self.provider_model,
             estimated_credits=estimated, credit_limit=self.credit_limit,

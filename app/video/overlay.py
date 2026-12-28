@@ -17,10 +17,8 @@ from pathlib import Path
 WIDTH, HEIGHT = 720, 1280
 CAPTION_Y = 900          # 자막 띠 시작(아래 20% UI 영역 위)
 CAPTION_H = 120
-CARD_Y = 790             # 비교 사진 시작(턱 아래, 1020까지)
-CARD_MAX = (456, 174)    # 비교 사진 최대 크기 → 카드 높이 230
-AI_LABEL = "AI 생성 · 가상인물"
-LABEL_Y = 70
+CARD_BOTTOM = 1020       # 비교 사진 바닥(아래 20% UI 영역 바로 위)
+CARD_MAX = (680, 250)    # 비교 사진 최대 크기(문구 없이 사진만, 이전 456x174보다 크게)
 
 
 def tools():
@@ -78,15 +76,47 @@ def subtitles(script) -> list[tuple[int, int, str]]:
 
 
 def caption_layers(script, font, busy: tuple[int, int] | None = None):
-    """자막(컷별)과 AI 표시(전체) 레이어. busy 구간(비교 사진 표시 중)에는 자막을 비운다."""
-    layers = [(text_png(AI_LABEL, font, 26, 50), LABEL_Y, 0, script.duration_seconds)]
+    """컷별 자막 레이어. busy 구간(비교 사진 표시 중)에는 자막을 비운다."""
+    # 실제 영상은 20.04초처럼 조금 길 수 있어 끝나는 표시는 1초 여유를 둔다(마지막 프레임 누락 방지).
+    tail = script.duration_seconds + 1
+    layers = []  # 화면 위 'AI 생성 · 가상인물' 표시는 팀 결정으로 넣지 않는다(12/28)
     for start, end, text in subtitles(script):
+        end = tail if end == script.duration_seconds else end
         spans = [(start, end)]
         if busy and start < busy[1] and busy[0] < end:
             spans = [(a, b) for a, b in ((start, busy[0]), (busy[1], end)) if b > a]
         png = text_png(text, font, 40, CAPTION_H)
         layers += [(png, CAPTION_Y, a, b) for a, b in spans]
     return layers
+
+
+def end_card_layer(content: bytes, start: int, end: int):
+    """실제 제품 사진을 화면 전체(720x1280)에 채운 마지막 장면. 영상 모델이 라벨을 다시 그리지 않게 한다."""
+    from PIL import Image, ImageChops, ImageOps, ImageStat
+    with Image.open(BytesIO(content), formats=["PNG", "JPEG", "WEBP"]) as source:
+        photo = ImageOps.exif_transpose(source).convert("RGB")
+    # 화면을 꽉 채운다(위아래 띠가 보이면 잘린 사진처럼 보였다, 12/28). 사진을 세로 화면 크기로 키우고,
+    # 가장자리 색과 다른 부분(제품)의 중심에 맞춰 자른다. 제품이 잘리면 그만큼 덜 키운다.
+    w, h = photo.size
+    edges = [photo.crop(box) for box in ((0, 0, w, 4), (0, h - 4, w, h), (0, 0, 4, h), (w - 4, 0, w, h))]
+    color = tuple(int(sum(ImageStat.Stat(e).mean[i] for e in edges) / 4) for i in range(3))
+    diff = ImageChops.difference(photo, Image.new("RGB", photo.size, color)).convert("L")
+    box = diff.point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0, w, h)
+    scale = max(WIDTH / w, HEIGHT / h)                      # 꽉 채우는 배율
+    fit = min((WIDTH - 40) / (box[2] - box[0]), (HEIGHT - 40) / (box[3] - box[1]))
+    scale = min(scale, max(fit, min(WIDTH / w, HEIGHT / h)))  # 제품은 화면 안에
+    big = photo.resize((round(w * scale), round(h * scale)), Image.LANCZOS)   # 비율 유지
+    # 덜 키운 경우(제품이 화면보다 클 때)만 남는 칸을 가장자리 색으로 채운다.
+    canvas = Image.new("RGB", (max(WIDTH, big.width), max(HEIGHT, big.height)), color)
+    ox, oy = (canvas.width - big.width) // 2, (canvas.height - big.height) // 2
+    canvas.paste(big, (ox, oy))
+    cx, cy = ox + (box[0] + box[2]) / 2 * scale, oy + (box[1] + box[3]) / 2 * scale
+    left = int(min(max(cx - WIDTH / 2, 0), canvas.width - WIDTH))
+    top = int(min(max(cy - HEIGHT / 2, 0), canvas.height - HEIGHT))
+    back = canvas.crop((left, top, left + WIDTH, top + HEIGHT))
+    out = BytesIO()
+    back.save(out, "PNG")
+    return (out.getvalue(), 0, start, end)
 
 
 def render(path: Path, ffmpeg: str, layers) -> str:

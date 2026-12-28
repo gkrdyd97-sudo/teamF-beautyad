@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+from unittest.mock import patch
 
 from app.shared.contracts import content_hash
 from app.shared.schemas import (AdScript, ApprovalRecord, ApprovedScript, Scene, VerifiedFeature,
@@ -14,7 +15,9 @@ from app.shared.schemas import (AdScript, ApprovalRecord, ApprovedScript, Scene,
 from app.video.service import HiggsfieldMcp, HiggsfieldVideo
 
 NOW = datetime(2026, 12, 26, tzinfo=timezone.utc)
-IMG = "https://example.com/tint.jpg"
+MEDIA = "c36a6da4-9625-457b-baee-1d92cc51ddaf"
+PACK = "5c3d0b7a-bd77-4834-955b-b0b80844f3af"
+IMG = f"https://d2ol7oe51mr4n9.cloudfront.net/user/{MEDIA}.png"
 APPROVED = dict(approval_id="ap-1", approved_by="reviewer", approved_at=NOW)
 
 
@@ -79,7 +82,7 @@ class VideoServiceTest(unittest.TestCase):
         server = FakeServer(*replies)
         client = httpx.Client(transport=httpx.MockTransport(server))
         mcp = HiggsfieldMcp(client, token="test-token")
-        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False), server
+        return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice=None), server
 
     def test_submit_calls_generate_video_with_approved_prompt(self):
         svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))
@@ -93,21 +96,55 @@ class VideoServiceTest(unittest.TestCase):
         self.assertEqual(params["arguments"]["params"], {
             "model": "kling4_0", "prompt": "[0-20s] Close-up of glossy lips", "duration": 20,
             "aspect_ratio": "9:16", "mode": "image-to-video", "resolution": "720p",
-            "medias": [{"role": "start_image", "value": IMG}]})
+            "medias": [{"role": "start_image", "value": MEDIA}]})
 
-    def test_packshot_sent_as_end_image(self):
+    def test_product_element_sent_to_kling(self):
+        request = make_request()
+        el = "f37c5c8f-11d4-4f1b-9fed-8ffe10a93602"
+        request.verified_images.append(request.verified_images[0].model_copy(update={"image_id": f"element:{el}"}))
+        svc, _ = self.svc()
+        self.assertEqual(svc.build_params(request)["kling_element_ids"], [el])
+        request.verified_images[-1] = request.verified_images[0].model_copy(update={"image_id": "element:bad"})
+        with self.assertRaisesRegex(ValueError, "요소 ID"):
+            svc.build_params(request)
+        self.assertNotIn("kling_element_ids", svc.build_params(make_request()))
+
+    def test_status_waits_between_checks_without_resubmitting(self):
+        server = FakeServer(*[tool_reply({"generation": {"id": "job-hf-1", "status": "in_progress"}})] * 3,
+                            tool_reply({"generation": {"id": "job-hf-1", "status": "failed"}}))
+        slept = []
+        svc = HiggsfieldVideo(HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(server)), token="t"),
+                              download_dir=self.tmp.name, voice=None, poll_wait=60, poll_interval=20, sleep=slept.append)
+        self.assertEqual(svc.get_video_status("job-1:video:1", "job-hf-1", 1).status, "FAILED")
+        self.assertEqual(slept, [20, 20, 20])
+        self.assertEqual({json.loads(c.content)["params"]["name"] for c in server.calls}, {"job_status"})
+
+    def test_packshot_becomes_edited_end_card_not_generated(self):
         request = make_request()
         pack = request.verified_images[0].model_copy(update={"image_id": "packshot:front",
-                                                             "image_url": "https://example.com/pack.jpg"})
+                                                             "image_url": f"https://d2ol7oe51mr4n9.cloudfront.net/user/{PACK}.jpg"})
         request.verified_images.append(pack)
-        request.approved_script.script.scenes[-1].description = "제품컷 [end_image:packshot:front]"
-        svc, _ = self.svc()
-        self.assertEqual(svc.build_params(request)["medias"],
-                         [{"role": "start_image", "value": IMG},
-                          {"role": "end_image", "value": "https://example.com/pack.jpg"}])
-        request.approved_script.script.scenes[-1].description = "제품컷 [end_image:packshot:missing]"
+        request.approved_script.script.scenes[-1].description = "제품컷 [end_card:packshot:front]"
+        svc, server = self.svc(httpx.Response(200, content=b"pack-bytes"),
+                               tool_reply({"results": [{"id": "job-hf-1"}]}))
+        # 영상 모델에는 시작 이미지만 보낸다(제품은 편집에서 실제 사진으로).
+        self.assertEqual(svc.build_params(request)["medias"], [{"role": "start_image", "value": MEDIA}])
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.end_card_layer", side_effect=lambda c, a, b: (c, 0, a, b)):
+            self.assertEqual(svc.submit_video(request).status, "PROCESSING")
+        self.assertEqual(svc._overlays["job-1:video:1"][1], [(b"pack-bytes", 0, 18, 21)])
+        self.assertEqual(server.downloads[0].url.path, f"/user/{PACK}.jpg")
+        request.approved_script.script.scenes[-1].description = "제품컷 [end_card:packshot:missing]"
         with self.assertRaisesRegex(ValueError, "승인 이미지에 없음"):
             svc.build_params(request)
+
+    def test_media_must_be_higgsfield_upload_id(self):
+        from app.video.service import media_id
+        self.assertEqual(media_id(IMG), MEDIA)
+        self.assertEqual(media_id(PACK), PACK)
+        for bad in ["https://example.com/tint.jpg", f"http://d2ol7oe51mr4n9.cloudfront.net/u/{MEDIA}.png"]:
+            with self.assertRaisesRegex(ValueError, "업로드"):
+                media_id(bad)
 
     def test_sse_response_is_parsed(self):
         svc, _ = self.svc(tool_reply({"results": [{"id": "job-hf-2"}]}, sse=True))

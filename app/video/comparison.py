@@ -4,8 +4,8 @@ import os
 from io import BytesIO
 from pathlib import Path
 
-from app.creative.effects import COMPARISON, DURATIONS, LABELS, comparison_for
-from app.video.overlay import CARD_MAX, CARD_Y, WIDTH, tools
+from app.creative.effects import COMPARISON, DURATIONS, comparison_for
+from app.video.overlay import CARD_BOTTOM, CARD_MAX, WIDTH, tools
 
 COMPARISON_WINDOW = (10, 14)
 
@@ -34,17 +34,14 @@ def prepare_comparison(request, directory):
 
 
 def comparison_layer(content: bytes, kind: str):
-    """비교 원본을 비율 유지해 줄이고 위에 구분 문구(설명도/사진)를 붙인 카드 한 장. 10~14초에 표시."""
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    """비교 원본을 비율 유지해 줄인 카드 한 장(덧붙이는 문구 없음). 10~14초, 아래 UI 영역 위에 바닥을 맞춘다."""
+    from PIL import Image, ImageOps
 
-    _, font_path = tools()
-    font = ImageFont.truetype(font_path, 30)
+    tools()
     with Image.open(BytesIO(content), formats=["PNG", "JPEG"]) as source:
         photo = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGBA"), CARD_MAX)
-    card = Image.new("RGBA", (WIDTH, 56 + photo.height))
-    card.alpha_composite(photo, (WIDTH // 2 - photo.width // 2, 56))
-    ImageDraw.Draw(card).text((WIDTH // 2, 26), LABELS[kind], font=font, fill="white", anchor="mm",
-                              stroke_width=3, stroke_fill="#151624")
+    card = Image.new("RGBA", (WIDTH, photo.height))
+    card.alpha_composite(photo, (WIDTH // 2 - photo.width // 2, 0))
     out = BytesIO()
     card.save(out, "PNG")
-    return (out.getvalue(), CARD_Y, *COMPARISON_WINDOW)
+    return (out.getvalue(), CARD_BOTTOM - photo.height, *COMPARISON_WINDOW)

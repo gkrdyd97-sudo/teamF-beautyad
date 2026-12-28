@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import httpx
+from unittest.mock import patch
 
 from app.creative.service import BeautyCreative
 from app.orchestration.workflow import Workflow
@@ -18,6 +19,10 @@ class VideoGraphTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        # Mock 수집 데이터의 이미지는 example.com 주소다. 연결 검사이므로 미디어 ID 변환만 대체한다.
+        media = patch("app.video.service.media_id", side_effect=str)
+        media.start()
+        self.addCleanup(media.stop)
         self.server = FakeServer(
             tool_reply({"results": [{"id": "test-task"}]}),
             tool_reply({"job": {"id": "test-task", "status": "processing"}}),
@@ -26,7 +31,7 @@ class VideoGraphTest(unittest.TestCase):
             httpx.Response(200, content=b"test-video"))
         client = httpx.Client(transport=httpx.MockTransport(self.server))
         self.addCleanup(client.close)
-        service = HiggsfieldVideo(HiggsfieldMcp(client, token="test"), download_dir=tmp.name, captions=False)
+        service = HiggsfieldVideo(HiggsfieldMcp(client, token="test"), download_dir=tmp.name, captions=False, voice=None)
         creative = BeautyCreative(llm=lambda *_: dict(PLAN, hero_feature_id="F001", used_feature_ids=["F001"]))
         self.workflow = Workflow(creative=creative, video=service)
         self.addCleanup(self.workflow.close)

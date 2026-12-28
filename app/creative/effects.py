@@ -7,10 +7,10 @@ from app.shared.schemas import VerifiedFeature
 DURATIONS = (3, 3, 4, 6, 4)
 COMPARISON = re.compile(r"comparison:ad:(diagram|photo):([^\s]+):([0-9a-f]{64})")
 LABELS = {"diagram": "개념 설명도 · 실제 사용 결과 아님", "photo": "사용 전후 사진 · 개인차 있음"}
-NOTICE = "이해를 돕기 위한 연출 이미지"
 MOTIFS = {
     # 피부가 눌렸다 돌아오는 변형은 영상 모델이 잘 못 만든다. 빛이 윤곽을 따라 흐르는 동작으로 보여준다.
-    "탄력": ("She lightly cups her cheek with one palm and slowly lifts her face toward the window light; "
+    # 'window light' 같은 장소 단어는 배경을 바꾸게 만든다(2차 시험 12~16초). 빛 방향만 말한다.
+    "탄력": ("She lightly cups her cheek with one palm and slowly tilts her face up; "
            "a soft highlight glides along her firm cheek contour."),
     "보습": "She pats her cheek gently, revealing a dewy finish in soft daylight.",
     "진정": "She rests her palm lightly against her cheek, then relaxes her expression.",
@@ -19,11 +19,15 @@ MOTIFS = {
 
 
 # 바르는 컷: 초근접·두꺼운 흰 크림 대신 얼굴이 보이는 거리에서 얇게 펴 바르는 모습.
-APPLY = ("Medium close-up with her whole face visible. She dots a pea-sized amount of cream on her cheek "
-         "and blends it outward with two fingertips into a sheer, invisible finish within two seconds. "
-         "No extreme macro, no thick white paste.")
-# 마지막 컷: 미소 짓는 모델에서 제품으로 끝낸다(제품 사진이 있으면 end_image로 고정).
-ENDING = "She smiles softly at the camera holding the product beside her face, then the shot settles on the product."
+APPLY = ("Medium close-up with her whole face visible. She squeezes a pea-sized amount of cream from the tube "
+         "onto her index fingertip, lowers the tube out of frame, then dots the cream on her cheek and blends it "
+         "outward with her fingertips into a sheer, invisible finish. Never apply with the tube tip; "
+         "no extreme macro, no thick white paste.")
+# 제품 소개 컷: 2차 시험 4~6초에 튜브를 턱 앞에서 집게처럼 잡는 어색한 손이 나왔다. 가슴 높이에서 편하게 든다.
+INTRO = ("She holds the tube upright in one relaxed hand at chest height, label facing the camera, "
+         "natural grip with all five fingers, hand away from her chin and lips; no pinching or twisting.")
+# 마지막 컷: 모델이 제품을 든 채 끝까지 미소. 제품 단독 장면은 편집에서 실제 사진으로 붙인다.
+ENDING = "She keeps smiling softly at the camera, holding the product beside her face until the end."
 
 
 def select_effect(features: list[VerifiedFeature]):
@@ -55,14 +59,15 @@ def apply_effect(plan, effect, comparison=None):
     if tuple(s.get("seconds") for s in plan.get("scenes", [])) != DURATIONS:
         return ["효능 시각화 컷 길이 오류: 3, 3, 4, 6, 4초 순서"]
     scenes = plan["scenes"]
+    scenes[1]["video_prompt"] = f"{scenes[1]['video_prompt'].strip()} {INTRO}"
     scenes[2]["video_prompt"] = f"{scenes[2]['video_prompt'].strip()} {APPLY}"
     scenes[4]["video_prompt"] = f"{scenes[4]['video_prompt'].strip()} {ENDING}"
     shot = scenes[3]
     shot.update(
         description=("10~16초 모델이 볼을 손으로 가볍게 감싸고 얼굴을 빛 쪽으로 들어 볼 윤곽을 따라 빛이 흐르는 모습"
                      if name == "탄력" else f"10~16초 같은 모델의 얼굴을 유지하며 {name} 표현"),
-        subtitle=NOTICE,
-        video_prompt=("One continuous close-up of the same model, full face centered and visible. "
+        video_prompt=("One continuous close-up of the same model in the same background as the first frame, "
+                      "full face centered and visible. "
                       + MOTIFS[name] + " Keep her identity, facial geometry, skin texture and lighting constant. "
                       "No cutaways, diagrams, text, face lifting, retouching or split screen."),
     )

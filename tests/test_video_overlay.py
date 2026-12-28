@@ -43,7 +43,33 @@ class OverlayTest(unittest.TestCase):
         script = captioned_request().approved_script.script
         layers = overlay.caption_layers(script, overlay.tools()[1], busy=(10, 14))
         times = [(y, a, b) for _, y, a, b in layers]
-        self.assertEqual(times[0], (overlay.LABEL_Y, 0, 20))
+        self.assertFalse(any(y < overlay.CAPTION_Y for y, _, _ in times))  # 위쪽 표시 없음
+        self.assertIn((overlay.CAPTION_Y, 16, 21), times)
         self.assertIn((overlay.CAPTION_Y, 14, 16), times)
         self.assertNotIn((overlay.CAPTION_Y, 10, 16), times)
         self.assertTrue(all(y + 120 <= 1024 for _, y, _, _ in layers))
+
+
+class EndCardTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow 없음")
+
+    def card(self, size, product_box):
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", size, (180, 210, 235))
+        ImageDraw.Draw(img).rectangle(product_box, fill=(20, 30, 90))
+        buf = BytesIO(); img.save(buf, "PNG")
+        png, y, a, b = overlay.end_card_layer(buf.getvalue(), 18, 21)
+        return Image.open(BytesIO(png)).convert("RGB"), (y, a, b)
+
+    def test_fills_frame_and_keeps_product(self):
+        # 가로로 긴 제품 사진: 위아래 띠 없이 꽉 채우고, 오른쪽에 치우친 제품도 화면 안에 들어온다.
+        out, timing = self.card((1000, 700), (650, 250, 760, 600))
+        self.assertEqual((out.size, timing), ((720, 1280), (0, 18, 21)))
+        dark = [x for x in range(0, 720, 4) if out.getpixel((x, 640))[2] < 120]
+        self.assertTrue(dark and 0 < dark[0] and dark[-1] < 716)           # 제품 전체가 보임
+        self.assertEqual(out.getpixel((360, 2)), out.getpixel((360, 1277)))  # 위아래 같은 배경(띠 없음)

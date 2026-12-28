@@ -45,7 +45,7 @@ class ComparisonTest(unittest.TestCase):
             digest = hashlib.sha256(png.read_bytes()).hexdigest()
             png.rename(root / digest)
             card = prepare_comparison(comparison_request(digest), root)
-            self.assertEqual(card[1:], (790, 10, 14))
+            self.assertEqual(card[1:], (770, 10, 14))  # 바닥 1020에 맞춤
             ffmpeg = tools()[0]
             video = root / "test.mp4"
             ff = [ffmpeg, "-loglevel", "error"]

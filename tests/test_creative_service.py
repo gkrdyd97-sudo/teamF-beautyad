@@ -62,11 +62,16 @@ class CreativeServiceTest(unittest.TestCase):
                                              verified_images=IMAGES, version=1)
                 self.assertIn("5개", llm.calls[0][0])
                 self.assertIn("[10-16s] One continuous close-up", script.video_prompt)
-                self.assertIn("pea-sized amount", script.scenes[2].video_prompt)
-                self.assertIn("smiles softly", script.scenes[4].video_prompt)
+                self.assertIn("onto her index fingertip", script.scenes[2].video_prompt)
+                self.assertIn("Never apply with the tube tip", script.scenes[2].video_prompt)
+                self.assertIn("relaxed hand at chest height", script.scenes[1].video_prompt)
+                self.assertIn("holding the product beside her face until the end", script.scenes[4].video_prompt)
+                self.assertIn("same background as the first frame", script.scenes[3].video_prompt)
+                self.assertIn("never change location", script.video_prompt)
+                self.assertNotIn("window", script.video_prompt)
                 self.assertTrue(all(s.seconds >= 3 for s in script.scenes))
                 self.assertIn(motif, script.scenes[3].video_prompt)
-                self.assertIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
+                self.assertNotIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
                 self.assertIn("[16-20s]", script.video_prompt)
                 self.assertIn("not oily or sweaty", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
@@ -178,12 +183,38 @@ class CreativeServiceTest(unittest.TestCase):
         svc, _ = self.make(PLAN)
         script = svc.generate_script(PRODUCT, FEATURES, verified_images=[pack, *IMAGES], version=1)
         self.assertEqual(script.reference_image_url, IMAGES[0].image_url)
-        self.assertIn("[end_image:packshot:front]", script.scenes[-1].description)
-        self.assertIn("Exactly one product", script.scenes[-1].video_prompt)
+        self.assertIn("[end_card:packshot:front]", script.scenes[-1].description)
+        self.assertIn("No product-only shot", script.scenes[-1].video_prompt)
         self.assertIn("duplicate products", script.video_prompt)
         svc, _ = self.make(PLAN)
         script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
         self.assertIn("실제 제품 사진(packshot:) 없음", script.scenes[-1].description)
+
+    def test_product_shape_locked_and_element_never_start_frame(self):
+        element = IMAGES[0].model_copy(update={"image_id": "element:f37c5c8f-11d4-4f1b-9fed-8ffe10a93602",
+                                               "image_url": "https://example.com/pack.jpg"})
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=[element, *IMAGES], version=1)
+        self.assertEqual(script.reference_image_url, IMAGES[0].image_url)
+        self.assertIn("identical in every shot", script.video_prompt)
+        self.assertIn("product reference element", script.video_prompt)
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertIn("identical in every shot", script.video_prompt)
+        self.assertNotIn("reference element", script.video_prompt)
+
+    def test_openai_request_mentions_json_in_input(self):
+        from unittest.mock import patch
+        import httpx
+        from app.creative.service import openai_llm
+        sent = {}
+        def post(url, **kw):
+            sent.update(kw["json"])
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "{\"ok\": 1}"}]}]})
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), patch("httpx.post", side_effect=post):
+            self.assertEqual(openai_llm()("system", "대본을 써라"), {"ok": 1})
+        self.assertIn("json", sent["input"].lower())
 
     def test_valid_plan_becomes_contract_script(self):
         svc, llm = self.make(PLAN)
