@@ -49,6 +49,45 @@ class FakeLlm:
 
 
 class CreativeServiceTest(unittest.TestCase):
+    def test_effect_timeline_and_disclosure(self):
+        for effect, motif in [("탄력", "elastic mesh"), ("보습", "Dew beads"),
+                              ("진정", "rippled silk"), ("광채", "satin surface")]:
+            with self.subTest(effect=effect):
+                feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
+                plan = copy.deepcopy(PLAN)
+                plan["scenes"].insert(3, plan["scenes"][3].copy())
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 5, 3, 2]):
+                    scene["seconds"] = seconds
+                svc, llm = self.make(plan)
+                script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
+                                             verified_images=IMAGES, version=1)
+                self.assertIn("6개", llm.calls[0][0])
+                self.assertIn("[10-15s] Hard cut", script.video_prompt)
+                self.assertIn(motif, script.scenes[3].video_prompt)
+                self.assertIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
+                self.assertIn("[18-20s]", script.video_prompt)
+                self.assertEqual(sum(s.seconds for s in script.scenes), 20)
+
+    def test_effect_requires_matching_approval_and_timing(self):
+        feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})
+        plan = copy.deepcopy(PLAN)
+        plan["scenes"].append(plan["scenes"][0].copy())
+        for scene, seconds in zip(plan["scenes"], [3, 3, 5, 4, 3, 2]):
+            scene["seconds"] = seconds
+        svc, _ = self.make(plan, max_attempts=1)
+        with self.assertRaisesRegex(ValueError, "시각화 컷 길이"):
+            svc.generate_script(PRODUCT, FEATURES[:1]+[feature]+FEATURES[2:], verified_images=IMAGES, version=1)
+        plan["hero_feature_id"] = "F1"
+        svc, _ = self.make(plan, max_attempts=1)
+        with self.assertRaisesRegex(ValueError, "대표 효능 ID 불일치"):
+            svc.generate_script(PRODUCT, FEATURES[:1]+[feature]+FEATURES[2:], verified_images=IMAGES, version=1)
+
+    def test_comparison_caption_is_not_an_effect(self):
+        feature = FEATURES[1].model_copy(update={"claim": "탄력 비교 설명도 (제품 효능과 무관)"})
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES[:1]+[feature]+FEATURES[2:], verified_images=IMAGES, version=1)
+        self.assertEqual(len(script.scenes), 5)
+
     def shade_plan(self):
         plan = copy.deepcopy(PLAN)
         plan.update(shade_english={"HERO": "coral", "ALT1": "rose", "ALT2": "berry"})
@@ -63,7 +102,9 @@ class CreativeServiceTest(unittest.TestCase):
         product = PRODUCT.model_copy(update={"option_label": "01 코랄"})
         colors = FEATURES[0].model_copy(update={"feature_id": "colors", "claim": "색상 옵션: 02 로즈, 01 코랄, 03 베리"})
         svc, llm = self.make(self.shade_plan())
-        script = svc.generate_script(product, FEATURES + [colors], verified_images=IMAGES, version=1)
+        effect = FEATURES[1].model_copy(update={"claim": "보습"})
+        script = svc.generate_script(product, [FEATURES[0], effect, FEATURES[2], colors], verified_images=IMAGES, version=1)
+        self.assertEqual(len(script.scenes), 5)
         self.assertEqual(json.loads(llm.calls[0][1])["shade_plan"]["HERO"], "01 코랄")
         for shot in script.scenes[:-1]:
             self.assertIn("coral", shot.video_prompt)

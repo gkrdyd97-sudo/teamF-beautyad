@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from app.creative.effects import DURATIONS, apply_effect, select_effect
 from app.shared.schemas import AdScript, Product, Scene, VerifiedFeature, VerifiedImage
 from app.video.service import check_production
 
@@ -44,11 +45,11 @@ SYSTEM_PROMPT = """너는 한국 뷰티 쇼츠 광고 기획자다. 입력 JSON�
 2. 특징은 소비자가 얻는 이득으로 바꿔 말한다. 효능은 제형·바르는 과정·마무리 장면으로 보여준다.
 3. 금지: 질병 이름, 치료·재생·개선 같은 의약품 표현, 효과 보장(100%, 완벽), 1위·최고, 사용 전후 비교,
    '제가 써봤는데' 같은 경험담, 의사·전문가 연출. 미백·주름·자외선은 해당 인증 특징이 있을 때만.
-4. 구성: 9:16 세로, 총 {duration}초, 컷 {scene_count}개(각 {min_sec}초 이상 정수). 순서는 훅(제형 클로즈업 또는 고민)
-   → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. 4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.
+4. 구성: 9:16 세로, 총 {duration}초, 컷 {scene_count}개. {layout}
 5. narration·subtitle·hook·description은 한국어. video_prompt는 영어로, 화면에 보이는 것만 쓴다(효능 문구·글자 금지).
    한 컷에 주체 1개·동작 1개·카메라 움직임 1개. 동작은 작고 느리게. 라벨이 정면으로 도는 장면 금지.
 6. shade_plan이 없으면 다른 색상 판매를 언급하거나 연출하지 않는다. 포장 배색과 수량은 색상 옵션이 아니다.
+7. 전후 사진·설명도를 효능 근거로 쓰지 않는다. 실제 인물의 피부 변화나 즉각적인 효과를 연출하지 않는다.
 JSON만 출력한다:
 {{"target": str, "hook": str, "hero_feature_id": str, "used_feature_ids": [str],
   "scenes": [{{"seconds": int, "description": str, "narration": str, "subtitle": str, "video_prompt": str}}]}}"""
@@ -171,7 +172,7 @@ def openai_llm(model: str = "gpt-4.1-mini", timeout: float = 60.0) -> LlmFn:
 
 
 def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, duration: int,
-                  scene_count: int) -> list[str]:
+                  scene_count: int, effect_cut: bool = False) -> list[str]:
     """LLM 결과의 문제 목록을 돌려준다. 빈 목록이면 통과."""
     errors: list[str] = []
     allowed = {f.feature_id for f in verified}
@@ -184,7 +185,8 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     if len(scenes) != scene_count:
         errors.append(f"컷 수 {len(scenes)}개 (필요 {scene_count}개)")
     seconds = [s.get("seconds") for s in scenes]
-    if any(not isinstance(x, int) or isinstance(x, bool) or x < MIN_SCENE_SECONDS for x in seconds):
+    if any(type(x) is not int or x < (2 if effect_cut and i == 5 else MIN_SCENE_SECONDS)
+           for i, x in enumerate(seconds)):
         errors.append(f"컷 길이는 {MIN_SCENE_SECONDS}초 이상 정수여야 함")
     elif sum(seconds) != duration:
         errors.append(f"컷 길이 합계 {sum(seconds)}초 (필요 {duration}초)")
@@ -250,9 +252,16 @@ class BeautyCreative:
         if estimated > self.credit_limit:
             raise ValueError(f"예상 크레딧 {estimated}가 한도 {self.credit_limit} 초과")
 
-        system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=self.scene_count,
-                                      min_sec=MIN_SCENE_SECONDS)
         shades, reference = _shades(product, verified, images)
+        effect = select_effect(verified) if not shades and (self.duration, self.scene_count) == (20, 5) else None
+        count = len(DURATIONS) if effect else self.scene_count
+        layout = ("각 컷은 3초 이상 정수. 훅 → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. "
+                  "4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.")
+        if effect:
+            layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
+                      "고민 3초 → 제품 소개 3초 → 도포 4초 → 추상 모형 설명 5초 → 모델 미소 3초 → 제품컷 2초. "
+                      "4컷은 개념을 비유로 설명한다. 생체 변화나 제품 효과를 단정하지 않는다.")
+        system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout)
         if shades:
             if self.scene_count < 4:
                 raise ValueError("색상 소개에는 최소 4컷 필요")
@@ -263,7 +272,10 @@ class BeautyCreative:
             prompt = user if not errors else (
                 user + "\n\n이전 결과의 문제를 모두 고쳐서 다시 출력하라: " + "; ".join(errors))
             plan = self.llm(system, prompt)
-            errors = validate_plan(plan, verified, duration=self.duration, scene_count=self.scene_count)
+            errors = validate_plan(plan, verified, duration=self.duration, scene_count=count,
+                                   effect_cut=bool(effect))
+            if effect and not errors:
+                errors = apply_effect(plan, effect)
             if shades and not errors:
                 errors = _apply_shades(plan, shades)
                 if not errors:
