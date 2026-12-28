@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 
 from app.shared.schemas import VideoRequest, VideoResult
+from app.video.comparison import prepare_comparison, render_comparison
 
 MCP_URL = "https://mcp.higgsfield.ai/mcp"
 PROTOCOL_VERSION = "2025-06-18"
@@ -142,6 +144,7 @@ class HiggsfieldVideo:
         self.status_attempts = status_attempts
         self._submitted: dict[str, VideoResult] = {}
         self._estimated: dict[str, int] = {}
+        self._overlays = {}
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -158,6 +161,9 @@ class HiggsfieldVideo:
         if request.operation_id in self._submitted:
             return self._submitted[request.operation_id]
         params = self.build_params(request)
+        overlay = prepare_comparison(request, self.download_dir)
+        if overlay:
+            self._overlays[request.operation_id] = overlay
         self._estimated[request.operation_id] = request.approved_script.script.estimated_credits
 
         def unknown(code: str) -> VideoResult:
@@ -218,6 +224,10 @@ class HiggsfieldVideo:
             return result("UNKNOWN", error_code="VIDEO_URL_MISSING")
         try:
             path, sha = self._download(operation_id, url)
+            if operation_id in self._overlays:
+                sha = render_comparison(path, self._overlays[operation_id])
+        except subprocess.SubprocessError:
+            return result("UNKNOWN", error_code="COMPARISON_RENDER_FAILED")
         except (httpx.HTTPError, OSError, ValueError):
             return result("UNKNOWN", error_code="DOWNLOAD_FAILED")
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,

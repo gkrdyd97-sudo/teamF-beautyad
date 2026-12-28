@@ -50,23 +50,40 @@ class FakeLlm:
 
 class CreativeServiceTest(unittest.TestCase):
     def test_effect_timeline_and_disclosure(self):
-        for effect, motif in [("탄력", "elastic mesh"), ("보습", "Dew beads"),
-                              ("진정", "rippled silk"), ("광채", "satin surface")]:
+        for effect, motif in [("탄력", "spring back naturally"), ("보습", "dewy finish"),
+                              ("진정", "relaxes her expression"), ("광채", "cheekbone")]:
             with self.subTest(effect=effect):
                 feature = FEATURES[1].model_copy(update={"claim": "대표 효능: " + effect})
                 plan = copy.deepcopy(PLAN)
                 plan["scenes"].insert(3, plan["scenes"][3].copy())
-                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 5, 3, 2]):
+                for scene, seconds in zip(plan["scenes"], [2, 2, 3, 9, 2, 2]):
                     scene["seconds"] = seconds
                 svc, llm = self.make(plan)
                 script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
                                              verified_images=IMAGES, version=1)
                 self.assertIn("6개", llm.calls[0][0])
-                self.assertIn("[10-15s] Hard cut", script.video_prompt)
+                self.assertIn("[7-16s] One continuous close-up", script.video_prompt)
                 self.assertIn(motif, script.scenes[3].video_prompt)
                 self.assertIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
                 self.assertIn("[18-20s]", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
+
+    def test_comparison_only_for_matching_effect_and_ad_permission(self):
+        feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})
+        plan = copy.deepcopy(PLAN)
+        plan["scenes"].insert(3, plan["scenes"][3].copy())
+        for scene, seconds in zip(plan["scenes"], [2, 2, 3, 9, 2, 2]):
+            scene["seconds"] = seconds
+        for role, included in [("ad:diagram:F2", True), ("ad:photo:F2", True),
+                               ("ad:diagram:F1", False), ("internal:diagram:F2", False)]:
+            image_id = "comparison:" + role + ":" + "a"*64
+            extra = IMAGES[0].model_copy(update={"image_id": image_id, "image_url": PRODUCT.product_url})
+            svc, _ = self.make(plan)
+            script = svc.generate_script(PRODUCT, [FEATURES[0], feature, FEATURES[2]],
+                                         verified_images=[extra, *IMAGES], version=1)
+            self.assertEqual(script.reference_image_url, IMAGES[0].image_url)
+            self.assertEqual(image_id in script.scenes[3].description, included)
+            self.assertNotIn(image_id, script.video_prompt)
 
     def test_effect_requires_matching_approval_and_timing(self):
         feature = FEATURES[1].model_copy(update={"claim": "피부 탄력 케어"})

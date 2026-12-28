@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from app.creative.effects import DURATIONS, apply_effect, select_effect
+from app.creative.effects import DURATIONS, apply_effect, comparison_for, select_effect
 from app.shared.schemas import AdScript, Product, Scene, VerifiedFeature, VerifiedImage
 from app.video.service import check_production
 
@@ -185,9 +185,9 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     if len(scenes) != scene_count:
         errors.append(f"컷 수 {len(scenes)}개 (필요 {scene_count}개)")
     seconds = [s.get("seconds") for s in scenes]
-    if any(type(x) is not int or x < (2 if effect_cut and i == 5 else MIN_SCENE_SECONDS)
-           for i, x in enumerate(seconds)):
-        errors.append(f"컷 길이는 {MIN_SCENE_SECONDS}초 이상 정수여야 함")
+    minimum = 2 if effect_cut else MIN_SCENE_SECONDS
+    if any(type(x) is not int or x < minimum for x in seconds):
+        errors.append(f"컷 길이는 {minimum}초 이상 정수여야 함")
     elif sum(seconds) != duration:
         errors.append(f"컷 길이 합계 {sum(seconds)}초 (필요 {duration}초)")
     if not str(plan.get("hook", "")).strip():
@@ -241,7 +241,8 @@ class BeautyCreative:
                         verified_images: list[VerifiedImage], version: int, feedback: str = "",
                         previous: AdScript | None = None) -> AdScript:
         verified = [f for f in verified if f.product_id == product.product_id]
-        images = [i for i in verified_images if i.product_id == product.product_id]
+        approved = [i for i in verified_images if i.product_id == product.product_id]
+        images = [i for i in approved if not i.image_id.startswith("comparison:")]
         if not verified:
             raise ValueError("해당 상품의 승인 특징 없음")
         if not images:
@@ -255,12 +256,16 @@ class BeautyCreative:
         shades, reference = _shades(product, verified, images)
         effect = select_effect(verified) if not shades and (self.duration, self.scene_count) == (20, 5) else None
         count = len(DURATIONS) if effect else self.scene_count
+        comparison = comparison_for(approved, effect[0]) if effect else None
         layout = ("각 컷은 3초 이상 정수. 훅 → 모델 제품 소개 → 바르는 장면 → 바른 뒤 피부·광택 → 제품컷. "
                   "4컷이면 바르는 장면과 바른 뒤를 한 컷으로 합친다.")
         if effect:
             layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
-                      "고민 3초 → 제품 소개 3초 → 도포 4초 → 추상 모형 설명 5초 → 모델 미소 3초 → 제품컷 2초. "
-                      "4컷은 개념을 비유로 설명한다. 생체 변화나 제품 효과를 단정하지 않는다.")
+                      "고민 2초 → 제품 소개 2초 → 도포 3초 → 모델 얼굴 클로즈업 9초 → 모델 미소 2초 → 제품컷 2초. "
+                      "4컷은 같은 모델을 계속 보여준다. 탄력은 볼을 가볍게 눌렀다 놓는 동작으로 표현한다. "
+                      "생체 변화나 제품 효과를 단정하지 않는다.")
+            if comparison:
+                layout += " 10~14초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."
         system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout)
         if shades:
             if self.scene_count < 4:
@@ -275,7 +280,7 @@ class BeautyCreative:
             errors = validate_plan(plan, verified, duration=self.duration, scene_count=count,
                                    effect_cut=bool(effect))
             if effect and not errors:
-                errors = apply_effect(plan, effect)
+                errors = apply_effect(plan, effect, comparison)
             if shades and not errors:
                 errors = _apply_shades(plan, shades)
                 if not errors:
