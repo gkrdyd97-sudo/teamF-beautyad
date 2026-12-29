@@ -182,6 +182,7 @@ class VideoServiceTest(unittest.TestCase):
         self.assertEqual((second.status, second.provider_task_id), ("PROCESSING", "a+b"))
         gens = self.generated(server)
         self.assertEqual(len(gens), 2)
+        self.assertEqual(gens[0]["params"]["medias"][0], {"role": "start_image", "value": MEDIA})
         part2 = gens[1]["params"]
         self.assertEqual(part2["medias"][0], {"role": "start_image", "value": "m-1"})
         self.assertEqual(part2["duration"], 10)
