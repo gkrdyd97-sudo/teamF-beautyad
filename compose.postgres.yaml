@@ -1,0 +1,10 @@
+# 사용: docker compose --profile postgres -f compose.yaml -f compose.postgres.yaml up -d --build postgres api
+# 외부 서비스는 여전히 Mock. 업무 DB와 checkpoint만 PostgreSQL로 전환한다.
+services:
+  api:
+    environment:
+      WORKFLOW_BACKEND: postgres
+      DATABASE_URL: postgresql://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy

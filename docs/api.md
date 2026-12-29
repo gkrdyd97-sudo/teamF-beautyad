@@ -7,6 +7,20 @@ GET /jobs/{job_id}/result: 최종 결과(미완료 404).
 GET /jobs/{job_id}/events: 감사 이벤트 및 operation 기록.
 GET /health: 로컬 상태 확인.
 
+## C 통합 추가
+- GET /jobs?limit=100: 최대 100개 작업 상태 목록. 인증 필수.
+- POST /jobs/{job_id}/cancel: approver 토큰, {request_id, reason}. 승인 gate에서만 취소. 같은 요청 재전송 가능.
+- POST /jobs/{job_id}/reconcile: approver 토큰. pending 승인 원장과 checkpoint가 일치할 때만 안전 대조.
+  중간 서비스 실행을 무조건 재시도하는 API가 아니다. 근거 불충분하면 MANUAL_REQUIRED 유지.
+- GET /jobs/{job_id}/review/video: 승인 대기 대상 hash와 일치하는 허용 디렉터리의 로컬 MP4.
+  Mock 파일/임의 URL/허용 경로 밖 파일은 404, 변경된 파일은 409.
+- GET /jobs/{job_id}/review/quality: 검증된 영상 옆 .qa.json. 없으면 404.
+- GET /docs, /openapi.json, /redoc은 문서 조회용으로 공개. 실제 업무 API는 계속 인증 필수.
+  Swagger Authorize에 Bearer 토큰을 입력한다. 생성은 trigger/approver, 승인·취소·복구는 approver만 허용한다.
+
+기본 API가 Mock 전용인 점은 유지한다. PostgreSQL backend 선택도 실제 A/B·외부 서비스 활성화를 뜻하지 않는다.
+현재 202는 동기적으로 해당 구간까지 실행한 응답이며 background worker 접수를 의미하지 않는다.
+
 ## HITL1 요청 예시
 ```json
 {

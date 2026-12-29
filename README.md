@@ -1,5 +1,10 @@
 # Beauty Commerce AI
 
+> C 통합 브랜치 실행·검증·미완료 범위: [docs/c-integration.md](docs/c-integration.md).
+> 기본 API는 Mock 전용이며 PostgreSQL은 저장 backend로 선택 가능하다. 아래 기술 스택/전체 흐름은 최종 목표도 포함한다.
+> 통합 전 준비·팀원 연결 문제·실제 시험 계획: [docs/integration-day-checklist.md](docs/integration-day-checklist.md).
+> 로컬 Mock 리허설: `uv run --locked python -m scripts.c_rehearsal` (실제 외부 호출 없음).
+
 > AI 기반 뷰티 상품 분석 및 광고 영상 제작 자동화 시스템
 
 ## 1. 프로젝트 개요
