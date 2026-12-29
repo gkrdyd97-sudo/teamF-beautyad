@@ -373,6 +373,21 @@ class CreativeServiceTest(unittest.TestCase):
         errors = validate_plan(plan, FEATURES, duration=20, scene_count=len(plan["scenes"]))
         self.assertIn("인증 근거 없는 표현: 개선", errors)
 
+    def test_collection_functional_feature_allows_improve(self):
+        """A 수집 형식: 인증은 FUNC-주름('기능성 인증: 주름'), 효능은 별도 특징('주름 개선')."""
+        from app.creative.service import ad_safe, functional, validate_plan
+        claims = ["대표 효능: 주름", "주름 개선", "기능성 인증: 주름"]
+        self.assertTrue(functional(claims))
+        self.assertFalse(functional(["기능성 인증: 해당 없음", "주름 개선"]))
+        self.assertTrue(ad_safe("주름 개선", certified=True))
+        self.assertFalse(ad_safe("주름 개선"))
+        feats = [VerifiedFeature(feature_id=f"F{i}", product_id="TINT-1", claim=c, evidence_ids=["E1"], **APPROVED)
+                 for i, c in enumerate(claims, 1)]
+        plan = copy.deepcopy(PLAN)
+        plan["scenes"][1]["narration"] = "주름 개선 기능성 크림"
+        errors = validate_plan(plan, feats, duration=20, scene_count=len(plan["scenes"]))
+        self.assertFalse([e for e in errors if "인증 근거" in e])
+
     def test_retries_once_with_errors_then_succeeds(self):
         bad = copy.deepcopy(PLAN)
         bad["scenes"][1]["narration"] = "입술 각질 개선, 제가 써봤는데 최고예요"
