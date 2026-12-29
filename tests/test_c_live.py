@@ -262,7 +262,7 @@ class LiveWiringTest(unittest.TestCase):
              patch("app.api.integration.assemble"):
             build_workflow()
             self.assertEqual(video.call_args.kwargs["voice"],DEFAULT_VOICE)
-            self.assertTrue(video.call_args.kwargs["music"])
+            self.assertFalse(video.call_args.kwargs["music"])
             self.assertEqual(creative.call_args.kwargs,{"audio_credits":AUDIO_CREDITS,"credit_limit":50+AUDIO_CREDITS})
             video.return_value.submit_video.assert_not_called()
 

@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from app.integrations.disabled import DisabledPublication
 from app.orchestration.integration import assemble
 
 
-def preflight():
+def preflight(*, product_id=None):
     """Configuration checks only, not evidence of provider access or usage rights."""
     errors = []
     for name, expected in (("ENABLE_LIVE_WORKFLOW", "approved-test-only"),
@@ -41,8 +42,13 @@ def preflight():
             errors.append("ENABLE_EXTERNAL_WRITES 별도 승인 필요")
         for name in ("GOOGLE_ACCESS_TOKEN", "GOOGLE_DRIVE_FOLDER_ID", "GOOGLE_SHEETS_ID",
                      "SLACK_BOT_TOKEN", "SLACK_TEST_CHANNEL_ID"):
-            if not os.environ.get(name):
+            value = os.environ.get(name, "").strip()
+            if not value or value.startswith("replace-with-"):
                 errors.append(name + " 미설정")
+        for name in ("GOOGLE_DRIVE_FOLDER_ID", "GOOGLE_SHEETS_ID", "SLACK_TEST_CHANNEL_ID"):
+            value = os.environ.get(name, "").strip()
+            if value and not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+                errors.append(name + "에는 전체 URL이 아니라 목적지 ID를 넣으세요")
     try:
         from app.video.teamf import registered_url
         registered_url()
@@ -69,9 +75,18 @@ def preflight():
     cp = Path(os.environ.get("LIVE_CHECKPOINT_DB", "artifacts/live/checkpoints.db")).resolve()
     if db == cp:
         errors.append("업무 DB와 checkpoint DB 파일을 분리하세요")
+    selected = product_id if product_id is not None else os.environ.get("LIVE_PRODUCT_ID", "").strip()
+    product_check = None
+    if selected:
+        from app.api.readiness import check_product
+        product_check = check_product(root, selected)
+        errors.extend(product_check["errors"])
     return {"ready": not errors, "errors": errors, "network_calls": 0,
             "mode": "integration", "publication_enabled": os.environ.get("LIVE_PUBLICATION") == "enabled",
             "credit_usage_basis": "unverified", "audio_generation": os.environ.get("LIVE_AUDIO") == "enabled",
+            "music_generation": False, "selected_product": product_check,
+            "end_to_end_verified": False,
+            "warnings": ["비용 확인 후 HITL4 재개는 별도 구현/검증이 필요합니다. ready는 전체 업무 완료를 뜻하지 않습니다"],
             "note": "설정 점검만 수행. 실제 권한·비용·결과 검증을 대신하지 않습니다."}
 
 
@@ -94,13 +109,14 @@ def build_workflow():
         directory.mkdir(parents=True, exist_ok=True)
     publication = ExternalPublication.from_env() if report["publication_enabled"] else DisabledPublication()
     mcp = HiggsfieldMcp() if os.environ.get("HIGGSFIELD_MCP_TOKEN") else HiggsfieldMcp(token_provider=access_token)
-    # LIVE_AUDIO=enabled: 내레이션(Hana)·배경음악을 만든다. 그 비용(AUDIO_CREDITS)을 HITL 3 예상 크레딧과 한도에
-    # 함께 넣어, 사람이 대본 승인 때 음성 비용까지 승인한다. 기본은 꺼짐(영상+자막만).
+    # LIVE_AUDIO=enabled means narration only; music was not requested.
+    # Keep B's existing conservative AUDIO_CREDITS allowance in the approved script.
+    # It is an estimate, not a claim of actual narration charges.
     audio = os.environ.get("LIVE_AUDIO") == "enabled"
     creative = BeautyCreative(audio_credits=AUDIO_CREDITS, credit_limit=50 + AUDIO_CREDITS) if audio else BeautyCreative()
     video = HiggsfieldVideo(mcp, download_dir=root, split_at=10, chain=True,
                             poll_wait=720, chain_wait=900, measure_credits=True,
-                            voice=DEFAULT_VOICE if audio else None, music=audio, captions=True)
+                            voice=DEFAULT_VOICE if audio else None, music=False, captions=True)
     try:
         flow = assemble(collection=WithModel(BeautyCollection()), creative=creative, video=video,
                         publication=publication, authorization="approved-test-only",
@@ -144,9 +160,12 @@ def create_integration_app():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="설정만 확인(외부 호출 없음)")
+    parser.add_argument("--product-id", help="--check에서 점검할 상품 ID(자동 선택/승인 아님)")
     args = parser.parse_args()
+    if args.product_id and not args.check:
+        parser.error("--product-id는 --check와 함께 사용하세요")
     if args.check:
-        result = preflight()
+        result = preflight(product_id=args.product_id)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         raise SystemExit(0 if result["ready"] else 1)
     import uvicorn
