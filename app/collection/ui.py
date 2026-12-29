@@ -22,7 +22,7 @@ ROOT = str(Path(__file__).resolve().parents[2])
 if ROOT not in sys.path:  # streamlit으로 직접 실행해도 app 패키지를 찾는다
     sys.path.insert(0, ROOT)
 
-from app.api.client import BeautyClient
+from app.api import client as api_client
 from app.collection.analysis import _local_image, _rows, build_candidate
 from app.collection.clipboard import import_ranking, read_clipboard
 from app.collection.ranking import KST, RANKING_PATH, STORE, CollectionError, parse_time, product_url, read_ranking, valid_id
@@ -147,12 +147,45 @@ def ranking_tab(root: Path, products: list[Product], warning: str) -> None:
     if not products:
         return
     st.caption(f"{len(products)}개 · 수집 {products[0].collected_at.astimezone(KST):%Y-%m-%d %H:%M}")
+    st.caption("행 왼쪽의 선택 칸을 누르면 그 상품이 아래 HITL 1과 다른 탭에서 선택됩니다.")
     st.dataframe([{"순위": p.rank, "상품명": p.name, "가격(원)": p.price_krw,
                    "시트": "있음" if (root / p.product_id / "product.json").exists() else "",
                    "상품 ID": p.product_id, "상품 페이지": str(p.product_url)} for p in products],
-                 hide_index=True, column_config={"상품 페이지": st.column_config.LinkColumn(display_text="열기")})
+                 hide_index=True, column_config={"상품 페이지": st.column_config.LinkColumn(display_text="열기")},
+                 key="ranking_rows", selection_mode="single-row",
+                 on_select=lambda: pick_row([p.product_id for p in products]))
+    with_api(lambda api: product_panel(api, root, products, warning))
     st.download_button("상품 목록 JSON 받기", file_name="products.json", mime="application/json",
                        data=json.dumps([p.model_dump(mode="json") for p in products], ensure_ascii=False, indent=2))
+
+
+def pick_row(ids: list[str]) -> None:
+    """표에서 고른 행을 화면 위의 상품 선택에 반영한다."""
+    rows = st.session_state["ranking_rows"]["selection"]["rows"]
+    if rows and rows[0] < len(ids):
+        st.session_state["pid"] = ids[rows[0]]
+
+
+def product_panel(api: api_client.BeautyClient, root: Path, products: list[Product], warning: str) -> None:
+    """HITL 1: 랭킹 목록 바로 아래에서 작업을 시작하고 상품을 승인한다."""
+    start_job(api, products, warning)
+    jobs = {j["job_id"]: j for j in api.call("GET", "/jobs?limit=100")["jobs"]}
+    shown = st.session_state.pop("hitl1_job", None)
+    if shown in jobs and not _choosing(jobs[shown]):  # 방금 처리한 작업을 다음 탭에서 이어서 보여 준다
+        st.session_state["job"] = shown
+    current = st.session_state.get("job")
+    waiting = [j for j in jobs if _choosing(jobs[j])]
+    if not waiting:
+        st.info("상품 선택을 기다리는 작업이 없습니다. '새 작업 시작'을 누르면 여기에서 상품을 승인할 수 있습니다.")
+        return
+    job_id = current if current in waiting else waiting[0]
+    st.session_state["hitl1_job"] = job_id
+    product_review(api, root, job_id, jobs[job_id]["review"], st.session_state.get("pid"))
+    st.caption(f"작업 {job_id}" + (f" · 상품 선택 대기 {len(waiting)}개" if len(waiting) > 1 else ""))
+
+
+def _choosing(snap: dict) -> bool:
+    return bool(snap["review"]) and snap["review"]["stage"] == "product"
 
 
 # --- 2. 상품 정보 시트 ----------------------------------------------------
@@ -360,13 +393,13 @@ def show_candidate(candidate: Candidate, sheet: dict, folder: Path) -> None:
 
 # --- 4. 승인 (HITL 1·2) ---------------------------------------------------
 
-def send(api: BeautyClient, job_id: str, review: dict, **choices) -> None:
+def send(api: api_client.BeautyClient, job_id: str, review: dict, **choices) -> None:
     """요청 ID를 내용에서 만들어, 응답을 못 받고 다시 눌러도 같은 요청으로 처리되게 한다."""
     body = {k: review[k] for k in ("review_id", "stage", "target_hash")} | choices
     body["request_id"] = "a-ui-" + content_hash(body)
     with st.spinner("처리 중"):
         api.call("POST", f"/jobs/{job_id}/review", body)
-    st.session_state["flash"] = "검토 결과를 보냈습니다. 승인 탭에서 현재 상태를 확인하세요."
+    st.session_state["flash"] = "검토 결과를 보냈습니다. 작업의 현재 상태를 확인하세요."
     st.rerun()
 
 
@@ -385,33 +418,17 @@ def readiness(root: Path, product: Product) -> tuple[Candidate | None, str, bool
         return None, f"{exc}{hint}", has_text
 
 
-def approval_tab(root: Path, products: list[Product], warning: str, pid: str | None) -> None:
-    base = os.environ.get("TEAMF_COLLECTION_API_URL", "http://127.0.0.1:8010")
+def with_api(render) -> None:
+    """승인 API에 연결해 render(api)를 그린다. 서버가 꺼져 있거나 거절하면 이유를 보여 준다."""
+    base = os.environ.get("TEAMF_COLLECTION_API_URL") or "http://127.0.0.1:8010"
     trigger, approver = (os.environ.get(k, "") for k in ("LOCAL_TRIGGER_TOKEN", "LOCAL_APPROVER_TOKEN"))
     if not trigger or not approver:
         st.info("승인하려면 .env의 토큰이 필요합니다. docs/collection.md의 '화면으로 하기'대로 다시 실행하세요.")
         return
-    api = BeautyClient(base, trigger, approver)
+    api = api_client.BeautyClient(base, trigger, approver)
     api.http.timeout = httpx.Timeout(180, connect=1)  # 승인 응답은 분석이 끝난 뒤에 온다
     try:
-        start_job(api, products, warning)
-        jobs = api.call("GET", "/jobs?limit=100")["jobs"]
-        if not jobs:
-            st.info("아직 작업이 없습니다.")
-            return
-        ids = {j["job_id"]: j for j in jobs}
-        if st.session_state.get("job") not in ids:
-            st.session_state.pop("job", None)
-        job_id = st.selectbox("작업", list(ids), key="job")
-        snap = ids[job_id]
-        st.write(f"상태: **{snap['status']}**")
-        review = snap["review"]
-        if review and review["stage"] == "product":
-            product_review(api, root, job_id, review, pid)
-        elif review and review["stage"] == "analysis":
-            analysis_review(api, root, job_id, review)
-        else:
-            job_result(snap)
+        render(api)
     except httpx.HTTPStatusError as exc:
         try:
             detail = exc.response.json().get("detail")
@@ -427,7 +444,25 @@ def approval_tab(root: Path, products: list[Product], warning: str, pid: str | N
         api.close()
 
 
-def start_job(api: BeautyClient, products: list[Product], warning: str) -> None:
+def approval_tab(api: api_client.BeautyClient, root: Path) -> None:
+    ids = {j["job_id"]: j for j in api.call("GET", "/jobs?limit=100")["jobs"]}
+    if not ids:
+        st.info("아직 작업이 없습니다. '1. 랭킹 목록' 탭에서 시작하세요.")
+        return
+    if st.session_state.get("job") not in ids:
+        st.session_state.pop("job", None)
+    job_id = st.selectbox("작업", list(ids), key="job")
+    snap = ids[job_id]
+    st.write(f"상태: **{snap['status']}**")
+    if _choosing(snap):
+        st.info("아직 상품을 고르지 않았습니다. '1. 랭킹 목록' 탭의 HITL 1에서 상품을 승인하세요.")
+    elif snap["review"] and snap["review"]["stage"] == "analysis":
+        analysis_review(api, root, job_id, snap["review"])
+    else:
+        job_result(snap)
+
+
+def start_job(api: api_client.BeautyClient, products: list[Product], warning: str) -> None:
     with st.expander("새 작업 시작"):
         limit = st.number_input("후보 개수", 1, 100, 20, key="limit")
         st.caption(f"랭킹 상위 {limit}개를 후보로 등록합니다. 한 번 등록한 상품은 고르지 않아도 다음 작업에 다시 나오지 않습니다.")
@@ -439,22 +474,28 @@ def start_job(api: BeautyClient, products: list[Product], warning: str) -> None:
             st.session_state["job"] = job["job_id"]
 
 
-def product_review(api: BeautyClient, root: Path, job_id: str, review: dict, pid: str | None) -> None:
+def product_review(api: api_client.BeautyClient, root: Path, job_id: str, review: dict, pid: str | None, *,
+                   local: bool = True) -> None:
+    """local=False는 시트가 없는 Mock 상품용이다."""
     st.subheader("HITL 1 · 상품 선택")
     products = {p["product_id"]: Product.model_validate(p) for p in review["target"]}
     ids = list(products)
     chosen = st.selectbox("광고할 상품", ids, index=ids.index(pid) if pid in products else 0,
                           key=f"pick:{review['review_id']}:{pid}",  # 위에서 고른 상품이 바뀌면 따라간다
                           format_func=lambda x: f"{products[x].rank}위 · {products[x].name}")
-    candidate, problem, has_text = readiness(root, products[chosen])
-    if candidate:
+    if pid and pid not in products:
+        st.warning("위에서 고른 상품은 이 작업의 후보가 아닙니다. 승인하면 '광고할 상품'에 보이는 상품이 선택됩니다.")
+    candidate, problem, has_text = readiness(root, products[chosen]) if local else (None, "", False)
+    if not local:
+        st.caption("Mock 상품이라 시트를 확인하지 않습니다.")
+    elif candidate:
         st.success(f"시트 확인됨 · 자료 준비도 {candidate.ad_fit_score:g}%")
     else:
         st.warning(f"시트가 준비되지 않아 승인할 수 없습니다: {problem}")
     if has_text:
         st.caption("승인하면 상세페이지 원문 정리에 OpenAI를 호출하며 비용이 발생합니다.")
     a, b, c = st.columns(3)
-    if a.button("상품 승인", type="primary", disabled=candidate is None):
+    if a.button("상품 승인", type="primary", disabled=local and candidate is None):
         send(api, job_id, review, action="approve", product_id=chosen)
     if b.button("이 상품을 후보에서 제외", disabled=len(ids) < 2, help="한 작업에서 다시 고르기는 최대 3번입니다."):
         send(api, job_id, review, action="reselect", product_id=chosen)
@@ -462,30 +503,25 @@ def product_review(api: BeautyClient, root: Path, job_id: str, review: dict, pid
         send(api, job_id, review, action="cancel")
 
 
-def analysis_review(api: BeautyClient, root: Path, job_id: str, review: dict) -> None:
+def analysis_review(api: api_client.BeautyClient, root: Path, job_id: str, review: dict, *, local: bool = True) -> None:
     st.subheader("HITL 2 · 특징과 이미지 선택")
-    candidate = Candidate.model_validate(review["target"])
-    product = candidate.detail.product
+    target, key = review["target"], review["review_id"]
+    failed = bool(target.get("analysis_unavailable"))  # 분석이 실패하면 서버가 상품 정보만 보낸다
+    candidate = None if failed else Candidate.model_validate(target)
+    product = Product.model_validate(target["product"]) if failed else candidate.detail.product
     st.write(product.name)
-    has_text = False
-    try:
-        sheet, folder = load(root, product.product_id)
-        has_text = bool(str(sheet.get("상세페이지_원문") or "").strip())
-    except ERRORS as exc:
-        st.warning(f"시트를 읽지 못해 사진을 보여 줄 수 없습니다: {exc}")
-        sheet, folder = {}, root / product.product_id
-    show_candidate(candidate, sheet, folder)
-    claims = {f.feature_id: f.claim for f in candidate.features}
-    labels = {i.image_id: next(e.excerpt for e in candidate.detail.evidence if e.evidence_id == i.evidence_ids[0])
-              for i in candidate.detail.images}
-    key = review["review_id"]
-    features = st.multiselect("광고에 쓸 특징", list(claims), key=f"features:{key}",
-                              format_func=lambda x: f"{x} · {claims[x]}")
-    images = st.multiselect("광고에 쓸 이미지 (첫 번째가 대표)", list(labels), key=f"images:{key}",
-                            format_func=lambda x: f"{x} · {labels[x][:40]}")
-    if st.button("특징·이미지 승인", type="primary", disabled=not (features and images)):
-        send(api, job_id, review, action="approve", product_id=product.product_id, feature_ids=features,
-             image_ids=images)
+    has_text, sheet, folder = False, {}, root / product.product_id
+    if local:
+        try:
+            sheet, folder = load(root, product.product_id)
+            has_text = bool(str(sheet.get("상세페이지_원문") or "").strip())
+        except ERRORS as exc:
+            st.warning(f"시트를 읽지 못해 사진을 보여 줄 수 없습니다: {exc}")
+    if failed:
+        st.error(f"분석에 실패해 승인할 자료가 없습니다({target.get('error_code')}). "
+                 "시트를 고친 뒤 재분석하거나 상품을 다시 고르세요.")
+    else:
+        choose_assets(api, job_id, review, candidate, sheet, folder)
     feedback = st.text_input("재분석 사유", key=f"why:{key}",
                              help="시트를 고쳐 저장한 뒤 보내면 고친 내용으로 다시 분석합니다. 상품마다 분석은 최대 3번입니다.")
     if has_text:
@@ -497,6 +533,23 @@ def analysis_review(api: BeautyClient, root: Path, job_id: str, review: dict) ->
         send(api, job_id, review, action="reselect")
     if c.button("작업 취소"):
         send(api, job_id, review, action="cancel")
+
+
+def choose_assets(api: api_client.BeautyClient, job_id: str, review: dict, candidate: Candidate, sheet: dict,
+                  folder: Path) -> None:
+    show_candidate(candidate, sheet, folder)
+    claims = {f.feature_id: f.claim for f in candidate.features}
+    labels = {i.image_id: next(e.excerpt for e in candidate.detail.evidence if e.evidence_id == i.evidence_ids[0])
+              for i in candidate.detail.images}
+    key = review["review_id"]
+    features = st.multiselect("광고에 쓸 특징", list(claims), key=f"features:{key}",
+                              format_func=lambda x: f"{x} · {claims[x]}")
+    images = st.multiselect("광고에 쓸 이미지 (첫 번째가 대표)", list(labels), key=f"images:{key}",
+                            default=[i for i in review.get("default_image_ids", []) if i in labels],
+                            format_func=lambda x: f"{x} · {labels[x][:40]}")
+    if st.button("특징·이미지 승인", type="primary", disabled=not (features and images)):
+        send(api, job_id, review, action="approve", product_id=candidate.detail.product.product_id,
+             feature_ids=features, image_ids=images)
 
 
 def job_result(snap: dict) -> None:
@@ -515,13 +568,7 @@ def job_result(snap: dict) -> None:
         st.warning(f"작업이 멈췄습니다: {payload.get('error') or snap['status']}")
 
 
-def main() -> None:
-    st.set_page_config(page_title="상품 수집·분석", layout="wide")
-    st.title("상품 수집·분석")
-    if message := st.session_state.pop("flash", ""):
-        st.success(message)
-    root = root_dir()
-    products, warning = read_products(root)
+def pick_product(root: Path, products: list[Product]) -> tuple[str | None, dict[str, Product]]:
     by_id = {p.product_id: p for p in products}
     others = sorted(p.parent.name for p in root.glob("*/product.json")
                     if valid_id(p.parent.name) and p.parent.name not in by_id)
@@ -531,7 +578,18 @@ def main() -> None:
     pid = st.selectbox("상품", options, key="pid", placeholder="먼저 랭킹을 가져오세요",
                        format_func=lambda x: f"{by_id[x].rank}위 · {by_id[x].name}" if x in by_id
                        else f"랭킹에 없음 · {x}")
-    ranking, sheet, analysis, approval = st.tabs(["1. 랭킹 목록", "2. 상품 시트", "3. 분석 결과", "4. 승인"])
+    return pid, by_id
+
+
+def main() -> None:
+    st.set_page_config(page_title="상품 수집·분석", layout="wide")
+    st.title("상품 수집·분석")
+    if message := st.session_state.pop("flash", ""):
+        st.success(message)
+    root = root_dir()
+    products, warning = read_products(root)
+    pid, by_id = pick_product(root, products)
+    ranking, sheet, analysis, approval = st.tabs(["1. 랭킹 목록", "2. 상품 시트", "3. 분석 결과", "4. 특징·이미지 승인"])
     with ranking:
         ranking_tab(root, products, warning)
     with sheet:
@@ -539,7 +597,7 @@ def main() -> None:
     with analysis:
         analysis_tab(root, by_id.get(pid), pid) if pid else st.info("먼저 랭킹을 가져오세요.")
     with approval:
-        approval_tab(root, products, warning, pid)
+        with_api(lambda api: approval_tab(api, root))
 
 
 if __name__ == "__main__":

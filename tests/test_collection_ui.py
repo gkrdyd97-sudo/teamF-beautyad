@@ -179,6 +179,43 @@ class CollectionUiTest(unittest.TestCase):
         self.click(at, "작업 취소")
         self.assertEqual(flow.list_jobs()[0]["status"], "REJECTED")
 
+    def test_hitl1_is_on_ranking_tab_and_follows_choice(self):
+        self.ranking()
+        self.write(full_sheet())
+        flow = self.server()
+        at = self.open()
+        self.click(at, "작업 시작")
+        ranking, approval = at.tabs[0], at.tabs[3]
+        self.assertIn("상품 승인", [b.label for b in ranking.button])
+        self.assertNotIn("상품 승인", [b.label for b in approval.button])
+        at.selectbox(key="pid").set_value(PID2).run()
+        self.assertEqual(next(s for s in at.tabs[0].selectbox if s.label == "광고할 상품").value, PID2)
+        self.assertTrue(self.button(at, "상품 승인").disabled)  # PID2는 시트가 없다
+        at.selectbox(key="pid").set_value(PID).run()
+        self.click(at, "상품 승인")
+        self.assertEqual(flow.list_jobs()[0]["payload"]["selected_product"]["product_id"], PID)
+        self.assertIn("특징·이미지 승인", [b.label for b in at.tabs[3].button])
+
+    def test_choice_outside_job_is_warned(self):
+        self.ranking()
+        self.write(full_sheet())
+        self.server()
+        at = self.open()
+        at.number_input(key="limit").set_value(1).run()
+        self.click(at, "작업 시작")
+        at.selectbox(key="pid").set_value(PID2).run()
+        self.assertTrue(any("후보가 아닙니다" in w.value for w in at.warning))
+
+    def test_table_row_sets_product(self):
+        from app.collection import ui
+        state = {"ranking_rows": {"selection": {"rows": [1]}}, "pid": PID}
+        with patch.object(ui.st, "session_state", state):
+            ui.pick_row([PID, PID2])
+            self.assertEqual(state["pid"], PID2)
+            state["ranking_rows"]["selection"]["rows"] = []
+            ui.pick_row([PID, PID2])
+            self.assertEqual(state["pid"], PID2)
+
     def test_reanalyze_reads_edited_sheet_then_reselect(self):
         self.ranking()
         self.write(full_sheet())
