@@ -132,8 +132,13 @@ def mix(path: Path, ffmpeg: str, clips: list[tuple[Path, float]], music: Path | 
         last = "voice"
     graph = ";".join(parts) + f";[{last}]loudnorm=I=-16:TP=-1.5,apad[aout]"
     tmp = path.with_suffix(".voice.mp4")
+    if duration is None:
+        from app.video.quality import duration as probe
+        duration = probe(ffmpeg, path)
+    # 끝은 영상 길이로 직접 자른다. 끝없는 음성(apad)에 -shortest를 쓰면 Windows ffmpeg 7.1에서
+    # 화면 복사 스트림이 끝나도 멈추지 않는다(12/29 이 PC에서 재현, 300초 시간 초과).
     cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest", str(tmp)]
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-t", f"{duration:.3f}", str(tmp)]
     try:
         subprocess.run(cmd, check=True, timeout=300)
         tmp.replace(path)

@@ -171,7 +171,7 @@ class HiggsfieldVideo:
                  voice: str | None = DEFAULT_VOICE, voice_engine: str = DEFAULT_ENGINE, music: bool = True,
                  poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep,
                  resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True,
-                 chain: bool = True):
+                 chain: bool = True, chain_wait: float = 900):
         if resolution not in SIZES:
             raise ValueError(f"해상도는 {sorted(SIZES)} 중 하나")
         self.mcp = mcp or HiggsfieldMcp()
@@ -197,10 +197,10 @@ class HiggsfieldVideo:
         self._splits: dict[str, list[float]] = {}
         self._finals: dict[str, dict] = {}   # 최종본 검사 기준(기대 크기·길이·비교 구간·내레이션 일정)
         # 이어 받기(chain): 나눠 생성할 때 뒷부분을 앞부분 마지막 프레임에서 시작한다. 두 부분이 같은 사진에서
-        # 시작하면 연결 지점에서 자세·손·표정이 처음 사진으로 튄다. 대신 앞부분이 끝나야 뒷부분을 보내므로
-        # 생성 시간이 약 2배다. op → {"params": 뒷부분 요청, "state": waiting|uncertain|submitted}
-        self.chain = chain
-        self._chained: dict[str, dict] = {}
+        # 시작하면 연결 지점에서 자세·손·표정이 처음 사진으로 튄다. 앞부분이 끝나야 뒷부분을 보내므로
+        # 생성 시간이 약 2배다. 이어 받기는 제출(submit_video) 안에서 끝낸다(_chain, 최대 chain_wait초 대기):
+        # 상태 조회는 조회만 하고, 작업 ID('앞+뒤')는 제출 결과부터 바뀌지 않으며, 따로 기억할 상태가 없다.
+        self.chain, self.chain_wait = chain, chain_wait
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -372,9 +372,9 @@ class HiggsfieldVideo:
         # 앞부분 비용은 이미 쓴 것이므로 UNKNOWN으로 넘기고 운영자가 확인한다.
         self._submitted[request.operation_id] = unknown("SUBMISSION_UNKNOWN")
         task_ids = []
-        if self.chain and len(parts) > 1:
-            self._chained[request.operation_id] = {"params": parts[1], "state": "waiting"}
-            parts = parts[:1]   # 뒷부분은 앞부분이 끝난 뒤 그 마지막 프레임으로 보낸다(_continue_chain)
+        second = parts[1] if self.chain and len(parts) > 1 else None
+        if second:
+            parts = parts[:1]   # 뒷부분은 앞부분이 끝난 뒤 그 마지막 프레임으로 보낸다(_chain)
         for part in parts:
             try:
                 data = self.mcp.call_tool("generate_video", {"params": part})
@@ -394,8 +394,11 @@ class HiggsfieldVideo:
             if not isinstance(task_id, str) or not task_id.strip() or "+" in task_id:
                 return unknown("SPLIT_SUBMIT_PARTIAL" if task_ids else "SUBMISSION_UNKNOWN")
             task_ids.append(task_id)
-        result = VideoResult(operation_id=request.operation_id, video_version=request.video_version,
-                             provider_task_id="+".join(task_ids), status="PROCESSING", used_credits=0)
+        if second:
+            result = self._chain(request, task_ids[0], second)
+        else:
+            result = VideoResult(operation_id=request.operation_id, video_version=request.video_version,
+                                 provider_task_id="+".join(task_ids), status="PROCESSING", used_credits=0)
         self._submitted[request.operation_id] = result
         return result
 
@@ -406,7 +409,6 @@ class HiggsfieldVideo:
             result = self._status_once(operation_id, provider_task_id, video_version)
             if result.status != "PROCESSING" or waited >= self.poll_wait:
                 return result
-            provider_task_id = result.provider_task_id   # 이어 받기로 뒷부분을 보냈으면 'id1+id2'로 바뀐다
             self._sleep(self.poll_interval)
             waited += self.poll_interval
 
@@ -416,8 +418,6 @@ class HiggsfieldVideo:
             return VideoResult(operation_id=operation_id, video_version=video_version,
                                provider_task_id=provider_task_id, status=status, **kw)
         tasks = provider_task_id.split("+")   # 나눠 생성했으면 'id1+id2'
-        if operation_id in self._chained and len(tasks) == 1:
-            return self._continue_chain(operation_id, tasks[0], video_version)
         urls = []
         for task in tasks:
             got = self._task(task)
@@ -479,33 +479,47 @@ class HiggsfieldVideo:
             return "UNKNOWN", {"error_code": "VIDEO_URL_MISSING"}
         return url
 
-    def _continue_chain(self, operation_id: str, task: str, video_version: int) -> VideoResult:
-        """앞부분이 끝나면 마지막 프레임을 올려 뒷부분을 한 번만 보낸다. HITL 3에서 승인한 같은 작업의 나머지 절반이다.
-        뒷부분 제출 응답이 불확실하면 다시 보내지 않는다(SPLIT_SUBMIT_PARTIAL, 운영자 확인)."""
-        def result(status: str, task_id: str = task, **kw) -> VideoResult:
-            return VideoResult(operation_id=operation_id, video_version=video_version,
+    def _chain(self, request: VideoRequest, first: str, params: dict[str, Any]) -> VideoResult:
+        """제출 단계 안의 이어 받기. 앞부분이 끝날 때까지 기다렸다가 마지막 프레임을 올려 뒷부분을 한 번만 보낸다.
+        HITL 3에서 승인한 같은 작업의 나머지 절반이다. 뒷부분 제출이 불확실하면 다시 보내지 않는다(운영자 확인)."""
+        op = request.operation_id
+
+        def result(status: str, task_id: str = first, **kw) -> VideoResult:
+            return VideoResult(operation_id=op, video_version=request.video_version,
                                provider_task_id=task_id, status=status, **kw)
-        chain = self._chained[operation_id]
-        if chain["state"] != "waiting":
-            return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
-        got = self._task(task)
+        waited = 0.0
+        while True:   # 조회만 한다. 일시적인 조회 실패도 대기 시간 안에서 다시 본다.
+            got = self._task(first)
+            if not isinstance(got, tuple) or got[0] not in ("PROCESSING", "UNKNOWN") or waited >= self.chain_wait:
+                break
+            self._sleep(self.poll_interval)
+            waited += self.poll_interval
         if isinstance(got, tuple):
-            return result(got[0], **got[1])
-        try:   # 여기까지는 뒷부분 비용이 없다. 실패하면 다음 조회에서 다시 시도할 수 있다.
-            path, _ = self._download(f"{operation_id}-part1", got)
-            frame = last_frame(tools()[0], path)
-            path.unlink(missing_ok=True)
-            start = self._upload_image(frame, re.sub(r"[^A-Za-z0-9_-]", "_", operation_id) + "-seam.png")
-        except (McpError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            status, extra = got
+            if status == "FAILED":   # 앞부분 확정 실패: 뒷부분은 보내지 않는다
+                return result("FAILED", **extra)
+            return result("UNKNOWN", error_code="CHAIN_FIRST_TIMEOUT" if status == "PROCESSING"
+                          else extra.get("error_code", "CHAIN_FIRST_UNKNOWN"))
+        start = None
+        for _ in range(2):   # 여기까지는 뒷부분 비용이 없어 한 번 더 시도할 수 있다.
+            try:
+                path, _ = self._download(f"{op}-part1", got)
+                try:
+                    frame = last_frame(tools()[0], path)
+                finally:
+                    path.unlink(missing_ok=True)
+                start = self._upload_image(frame, re.sub(r"[^A-Za-z0-9_-]", "_", op) + "-seam.png")
+                break
+            except (McpError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                continue
+        if start is None:
             return result("UNKNOWN", error_code="CHAIN_FRAME_FAILED")
-        params = {**chain["params"], "medias": [{"role": "start_image", "value": start}]
-                  + [m for m in chain["params"]["medias"] if m.get("role") != "start_image"]}
-        chain["state"] = "uncertain"
+        params = {**params, "medias": [{"role": "start_image", "value": start}]
+                  + [m for m in params["medias"] if m.get("role") != "start_image"]}
         try:
             data = self.mcp.call_tool("generate_video", {"params": params})
         except McpError as exc:
-            if str(exc).startswith(("AUTH_", "RPC_ERROR")):   # 서버가 받기 전에 거절: 생성 안 됨
-                chain["state"] = "waiting"
+            if str(exc).startswith(("AUTH_", "RPC_ERROR")):   # 서버가 받기 전에 거절: 뒷부분은 생성 안 됨
                 return result("UNKNOWN", error_code="SPLIT_SECOND_REJECTED")
             return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
         except (httpx.HTTPError, ValueError):
@@ -514,8 +528,7 @@ class HiggsfieldVideo:
         second = results[0].get("id") if isinstance(results, list) and len(results) == 1 else None
         if not isinstance(second, str) or not second.strip() or "+" in second:
             return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
-        chain["state"] = "submitted"
-        return result("PROCESSING", task_id=f"{task}+{second}", used_credits=0)
+        return result("PROCESSING", task_id=f"{first}+{second}", used_credits=0)
 
     def _upload_image(self, data: bytes, filename: str) -> str:
         """Higgsfield 업로드(media_upload → PUT → media_confirm). 생성이 아니라 비용 없음. 업로드 ID를 돌려준다."""
