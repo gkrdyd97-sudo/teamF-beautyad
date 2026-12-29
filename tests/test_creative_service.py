@@ -336,6 +336,15 @@ class CreativeServiceTest(unittest.TestCase):
         validate_script_images(script, IMAGES)
         self.assertEqual(len(llm.calls), 1)
 
+    def test_audio_cost_is_part_of_approved_estimate(self):
+        from app.creative.service import AUDIO_CREDITS, BeautyCreative
+        svc = BeautyCreative(llm=lambda *_: PLAN, audio_credits=AUDIO_CREDITS, credit_limit=50 + AUDIO_CREDITS)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertEqual((script.estimated_credits, script.credit_limit), (50 + AUDIO_CREDITS, 50 + AUDIO_CREDITS))
+        with self.assertRaisesRegex(ValueError, "한도"):
+            BeautyCreative(llm=lambda *_: PLAN, audio_credits=AUDIO_CREDITS).generate_script(
+                PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+
     def test_input_sends_only_approved_claims(self):
         svc, llm = self.make(PLAN)
         svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1, feedback="더 밝게")

@@ -247,6 +247,25 @@ class LiveWiringTest(unittest.TestCase):
             video.return_value.submit_video.assert_not_called()
             creative.return_value.generate_script.assert_not_called()
 
+    def test_live_audio_adds_voice_and_its_cost_to_script_approval(self):
+        from app.creative.service import AUDIO_CREDITS
+        from app.video.narration import DEFAULT_VOICE
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,{
+                "LIVE_WORKFLOW_DB":str(Path(tmp)/"w.db"),"LIVE_CHECKPOINT_DB":str(Path(tmp)/"c.db"),
+                "VIDEO_ARTIFACT_ROOT":str(Path(tmp)/"video"),"HIGGSFIELD_MCP_TOKEN":"test-token","LIVE_AUDIO":"enabled"}), \
+             patch("app.api.integration.preflight",return_value={"ready":True,"publication_enabled":False}), \
+             patch("app.collection.service.BeautyCollection"), \
+             patch("app.creative.service.BeautyCreative") as creative, \
+             patch("app.video.service.HiggsfieldVideo") as video, \
+             patch("app.video.service.HiggsfieldMcp"), \
+             patch("app.video.teamf.WithModel"), \
+             patch("app.api.integration.assemble"):
+            build_workflow()
+            self.assertEqual(video.call_args.kwargs["voice"],DEFAULT_VOICE)
+            self.assertTrue(video.call_args.kwargs["music"])
+            self.assertEqual(creative.call_args.kwargs,{"audio_credits":AUDIO_CREDITS,"credit_limit":50+AUDIO_CREDITS})
+            video.return_value.submit_video.assert_not_called()
+
     def test_cost_pending_preview_is_not_an_approval_and_detects_tampering(self):
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"video.mp4"

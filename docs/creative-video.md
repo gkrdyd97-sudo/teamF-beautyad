@@ -352,3 +352,8 @@ uv run --locked python -m unittest discover -v
 - Higgsfield 로그인: 실행 PC 키링(`app.video.oauth`, `uv run --with keyring`).
 - 고정 모델 사진: 환경변수 `TEAMF_MODEL_URL` 또는 `output/teamf-model.url`(git 제외). 등록 사진은 원본과 픽셀 대조를 통과해야 한다.
 - 실행 중 같은 Higgsfield 계정에서 다른 생성 금지(크레딧 측정 조건). 한 편 약 55크레딧, 10초+10초 생성 약 10~12분.
+
+## 음성 비용을 대본 승인에 포함 (12/29)
+- `BeautyCreative(audio_credits=...)`: 음성·배경음악 비용을 HITL 3 예상 크레딧에 더한다. `AUDIO_CREDITS`=6(음성 0.32×5줄 ≈ 1.6 + 음악 ≈ 3.06, 여유 포함).
+- C 실제 연동(`app/api/integration.py`)은 `LIVE_AUDIO=enabled`일 때만 음성·음악을 켜고, 예상 56 / 한도 56으로 대본을 만든다. 기본은 꺼짐.
+- 실측 `used_credits`는 이제 영상+음성·음악 합계(올림)다. 승인한 예상과 같은 범위로 비교한다. 항목별 값은 품질 보고서 `credits`(video, other).
