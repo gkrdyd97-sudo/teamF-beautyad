@@ -32,6 +32,8 @@ def preflight():
         errors.append("LOCAL_APPROVER_ID 필요")
     if not os.environ.get("HIGGSFIELD_MCP_TOKEN") and importlib.util.find_spec("keyring") is None:
         errors.append("HIGGSFIELD_MCP_TOKEN 또는 keyring OAuth 준비 필요")
+    if os.environ.get("LIVE_AUDIO", "disabled") not in ("disabled", "enabled"):
+        errors.append("LIVE_AUDIO는 disabled/enabled만 허용")
     if os.environ.get("LIVE_PUBLICATION", "disabled") not in ("disabled", "enabled"):
         errors.append("LIVE_PUBLICATION은 disabled/enabled만 허용")
     if os.environ.get("LIVE_PUBLICATION") == "enabled":
@@ -69,7 +71,7 @@ def preflight():
         errors.append("업무 DB와 checkpoint DB 파일을 분리하세요")
     return {"ready": not errors, "errors": errors, "network_calls": 0,
             "mode": "integration", "publication_enabled": os.environ.get("LIVE_PUBLICATION") == "enabled",
-            "credit_usage_basis": "unverified", "audio_generation": False,
+            "credit_usage_basis": "unverified", "audio_generation": os.environ.get("LIVE_AUDIO") == "enabled",
             "note": "설정 점검만 수행. 실제 권한·비용·결과 검증을 대신하지 않습니다."}
 
 
@@ -78,9 +80,10 @@ def build_workflow():
     if not report["ready"]:
         raise RuntimeError("통합 설정 점검 실패: " + "; ".join(report["errors"]))
     from app.collection.service import BeautyCollection
-    from app.creative.service import BeautyCreative
+    from app.creative.service import AUDIO_CREDITS, BeautyCreative
     from app.integrations.service import ExternalPublication
     from app.video.oauth import access_token
+    from app.video.narration import DEFAULT_VOICE
     from app.video.service import HiggsfieldMcp, HiggsfieldVideo
     from app.video.teamf import WithModel
 
@@ -91,11 +94,15 @@ def build_workflow():
         directory.mkdir(parents=True, exist_ok=True)
     publication = ExternalPublication.from_env() if report["publication_enabled"] else DisabledPublication()
     mcp = HiggsfieldMcp() if os.environ.get("HIGGSFIELD_MCP_TOKEN") else HiggsfieldMcp(token_provider=access_token)
+    # LIVE_AUDIO=enabled: 내레이션(Hana)·배경음악을 만든다. 그 비용(AUDIO_CREDITS)을 HITL 3 예상 크레딧과 한도에
+    # 함께 넣어, 사람이 대본 승인 때 음성 비용까지 승인한다. 기본은 꺼짐(영상+자막만).
+    audio = os.environ.get("LIVE_AUDIO") == "enabled"
+    creative = BeautyCreative(audio_credits=AUDIO_CREDITS, credit_limit=50 + AUDIO_CREDITS) if audio else BeautyCreative()
     video = HiggsfieldVideo(mcp, download_dir=root, split_at=10, chain=True,
                             poll_wait=720, chain_wait=900, measure_credits=True,
-                            voice=None, music=False, captions=True)
+                            voice=DEFAULT_VOICE if audio else None, music=audio, captions=True)
     try:
-        flow = assemble(collection=WithModel(BeautyCollection()), creative=BeautyCreative(), video=video,
+        flow = assemble(collection=WithModel(BeautyCollection()), creative=creative, video=video,
                         publication=publication, authorization="approved-test-only",
                         db_path=str(db), checkpoint_path=str(cp), usage_basis="unverified",
                         poll_interval=2, poll_deadline=1800)

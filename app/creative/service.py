@@ -40,6 +40,9 @@ BANNED_PHRASES = (
 )
 # 기능성 인증 근거가 승인 특징에 있을 때만 허용되는 표현.
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
+# 음성(Hana, Seed Audio 1.5) 한 줄 0.32 × 컷 5개 ≈ 1.6, 배경음악(ElevenLabs Music) ≈ 3.06 (12/29 거래 내역).
+# 여유를 두어 6크레딧. 음성을 켜면 20초 영상 예상은 50 + 6 = 56크레딧이다.
+AUDIO_CREDITS = 6
 # '개선'은 식약처 기능성 화장품(주름 개선 등)이면 쓸 수 있다. 기능성 인증 근거가 승인 특징에 있을 때만 허용한다.
 IMPROVE, FUNCTIONAL = "개선", "기능성"
 # A 수집은 인증을 'FUNC-주름' 특징('기능성 인증: 주름')으로 넘긴다. '기능성 인증: 해당 없음'은 인증이 아니다.
@@ -307,11 +310,13 @@ class BeautyCreative:
     def __init__(self, llm: LlmFn | None = None, *, duration: int = 20, scene_count: int = 5,
                  aspect_ratio: str = "9:16", provider_model: str = "kling4_0",
                  credits_per_second: float = 2.5, credit_limit: int = 50, max_attempts: int = 2,
-                 allow_comparison: bool = True):
+                 allow_comparison: bool = True, audio_credits: float = 0):
         self.llm = llm or openai_llm()
         self.duration, self.scene_count, self.aspect_ratio = duration, scene_count, aspect_ratio
         self.provider_model = provider_model
         self.credits_per_second, self.credit_limit = credits_per_second, credit_limit
+        # 음성·배경음악을 같이 만들면 그 비용도 HITL 3에서 승인하는 예상 크레딧에 넣는다(AUDIO_CREDITS 참고).
+        self.audio_credits = audio_credits
         self.max_attempts = max_attempts
         # 승인된 비교 사진(설명도·전후 사진)은 기본으로 넣는다. 필요하면 False로 끈다.
         self.allow_comparison = allow_comparison
@@ -336,7 +341,7 @@ class BeautyCreative:
             raise ValueError("해당 상품의 승인 이미지 없음")
         # 3단계: HITL 3 전에 제작 조건(모델·길이·비율)과 예상 비용을 먼저 확인한다.
         check_production(self.provider_model, self.duration, self.aspect_ratio)
-        estimated = math.ceil(self.duration * self.credits_per_second)
+        estimated = math.ceil(self.duration * self.credits_per_second + self.audio_credits)
         if estimated > self.credit_limit:
             raise ValueError(f"예상 크레딧 {estimated}가 한도 {self.credit_limit} 초과")
 

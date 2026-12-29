@@ -261,7 +261,7 @@ class VideoServiceTest(unittest.TestCase):
         request = make_request()
         svc.submit_video(request)
         result = svc.get_video_status(request.operation_id, "job-hf-1", 1)
-        self.assertEqual((result.status, result.used_credits), ("COMPLETED", 50))   # 예상치 60이 아닌 실제 영상 지출
+        self.assertEqual((result.status, result.used_credits), ("COMPLETED", 54))   # 영상 50 + 음성·음악 3.38, 올림
         report = json.loads(Path(result.artifact_ref).with_suffix(".qa.json").read_text(encoding="utf-8"))
         self.assertEqual(report["credits"]["other"], 3.38)
         self.assertEqual(len(report["credits"]["items"]), 3)

@@ -457,7 +457,7 @@ class HiggsfieldVideo:
             used = self._estimated.get(operation_id)
             if self.measure_credits:
                 spent = self._spent(operation_id)
-                used = spent["video"] if spent else None
+                used = spent["total"] if spent else None
                 self._add_report(path, {"credits": spent or {"error": "거래 내역으로 확인하지 못함"}})
         except subprocess.SubprocessError:
             return result("UNKNOWN", error_code="OVERLAY_RENDER_FAILED")
@@ -623,7 +623,8 @@ class HiggsfieldVideo:
         return str(items[0].get("created_at") or "") if items else ""
 
     def _spent(self, operation_id: str) -> dict | None:
-        """기준점 뒤 거래를 합한다. video는 Kling 지출(환급 차감) 올림값, other는 음성·음악 등. 못 재면 None."""
+        """기준점 뒤 거래를 합한다. total(used_credits)은 영상+음성·음악 올림값, video·other는 항목별. 못 재면 None.
+        HITL 3에서 승인한 예상 크레딧이 음성·음악을 포함하므로 실측도 같은 범위로 비교한다."""
         mark = self._spend_marks.get(operation_id)
         if mark is None:
             return None
@@ -647,7 +648,8 @@ class HiggsfieldVideo:
             return None
         if video <= 0:
             return None   # 완료됐는데 영상 지출이 없다: 아직 반영 전이거나 이름이 달라 확인 불가
-        return {"video": math.ceil(round(video, 2)), "video_exact": round(video, 2), "other": round(other, 2),
+        return {"total": math.ceil(round(video + other, 2)), "video": math.ceil(round(video, 2)),
+                "video_exact": round(video, 2), "other": round(other, 2),
                 "items": [{k: i.get(k) for k in ("display_name", "credits", "action", "created_at")} for i in new],
                 "basis": "Higgsfield transactions after submit"}
 
