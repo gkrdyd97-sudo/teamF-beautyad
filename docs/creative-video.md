@@ -352,3 +352,11 @@ uv run --locked python -m unittest discover -v
 - Higgsfield 로그인: 실행 PC 키링(`app.video.oauth`, `uv run --with keyring`).
 - 고정 모델 사진: 환경변수 `TEAMF_MODEL_URL` 또는 `output/teamf-model.url`(git 제외). 등록 사진은 원본과 픽셀 대조를 통과해야 한다.
 - 실행 중 같은 Higgsfield 계정에서 다른 생성 금지(크레딧 측정 조건). 한 편 약 55크레딧, 10초+10초 생성 약 10~12분.
+
+## 실제 연동 실행 (초안, C 검토 필요)
+- `TeamFWorkflow`는 C `Workflow` 인자(`publication`, `mode`, `usage_basis`, `poll_interval` 등)를 그대로 넘긴다. 영상 기본값은 `team_video()`.
+- `scripts/run_live.py`: A `BeautyCollection` + B 대본·영상 + C `ExternalPublication.from_env()`를 integration 모드로 묶어 기존 API(`create_app`)에 넣는다. 기본 API는 그대로 Mock.
+  - `ENABLE_EXTERNAL_WRITES=approved-test-only`와 필요한 환경변수가 모두 있어야 켜진다(값은 출력하지 않음). 실행 전 C의 `contract_preflight`로 인자를 맞춰 본다.
+  - Higgsfield 로그인(키링) 때문에 Docker가 아니라 PC에서 실행: `uv run --locked --env-file .env --group video --with keyring python -m scripts.run_live`
+  - DB는 Mock과 분리(`live-workflow.db`, `live-checkpoints.db`).
+- n8n(Docker): URL `http://host.docker.internal:8000/jobs`, Body에 `source_url`(올리브영 랭킹 `getBestList.do`) 추가. Docker의 Mock API 컨테이너는 멈추고 실행한다(같은 8000 포트).

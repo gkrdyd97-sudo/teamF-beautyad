@@ -41,16 +41,22 @@ class WithModel:
         return Candidate.model_validate(data)
 
 
+def team_video():
+    """Team F 영상 기본값: 10초+10초 이어 받기, 실제 사용 크레딧 측정. 생성 시 네트워크 호출 없음."""
+    return HiggsfieldVideo(HiggsfieldMcp(token_provider=access_token), split_at=10, chain=True, poll_wait=720,
+                           measure_credits=True)
+
+
 class TeamFWorkflow(Workflow):
     """Expose the model before HITL 2 hashing. The reviewer submits the visible selection."""
-    def __init__(self, db_path, checkpoint_path, *, collection, creative=None, video=None):
+    def __init__(self, db_path, checkpoint_path, *, collection, creative=None, video=None, **options):
+        """options는 C의 Workflow 인자(publication, mode, usage_basis, poll_interval, poll_deadline 등)를 그대로 넘긴다.
+        실제 연동은 scripts/run_live.py처럼 mode="integration"과 외부 publication을 명시해야 한다."""
+        # 그래프 제한 시간은 HITL 3 승인부터 잰다. 10초+10초는 제출 안에서 앞부분(5~6분)을 기다리므로 30분.
+        options.setdefault("poll_deadline", 1800)
         super().__init__(db_path, checkpoint_path, collection=WithModel(collection),
             creative=creative or BeautyCreative(),
-            video=video or HiggsfieldVideo(HiggsfieldMcp(token_provider=access_token),
-                                          split_at=10, chain=True, poll_wait=720,
-                                          measure_credits=True),
-            # 그래프 제한 시간은 HITL 3 승인부터 잰다. 10초+10초는 제출 안에서 앞부분(5~6분)을 기다리므로 30분.
-            poll_deadline=1800)
+            video=video or team_video(), **options)
 
     def snapshot(self, job_id, *, ignore_pending=False):
         state = super().snapshot(job_id, ignore_pending=ignore_pending)
