@@ -4,6 +4,8 @@
 > 기본 API는 Mock 전용이며 PostgreSQL은 저장 backend로 선택 가능하다. 아래 기술 스택/전체 흐름은 최종 목표도 포함한다.
 > 통합 전 준비·팀원 연결 문제·실제 시험 계획: [docs/integration-day-checklist.md](docs/integration-day-checklist.md).
 > 로컬 Mock 리허설: `uv run --locked python -m scripts.c_rehearsal` (실제 외부 호출 없음).
+> A/B 머지 후 별도 실제 통합 서버·비동기 승인 준비: [docs/live-integration.md](docs/live-integration.md).
+> 실제 계정/비용/사용권 승인 필요. 기본 API는 계속 Mock이며, 새 진입점도 비용 검증 미완료 시 수동 확인에서 멈춥니다.
 
 > AI 기반 뷰티 상품 분석 및 광고 영상 제작 자동화 시스템
 

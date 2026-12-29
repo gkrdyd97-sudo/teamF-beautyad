@@ -35,18 +35,56 @@ def pending_id(body):
     return ids[key]
 
 
+def remember_response(response):
+    if response.get("task_id"):
+        st.session_state["pending_task"] = response["task_id"]
+    elif response.get("job_id"):
+        st.session_state["active_job"] = response["job_id"]
+
+
 try:
-    with st.expander("새 Mock 작업",expanded=False):
+    health=api.call("GET","/health")
+    mode=health.get("mode","mock")
+    publication_enabled=health.get("publication_enabled",True)
+    if mode=="integration":
+        st.warning("실제 통합 모드: HITL2 이후 대본 비용, HITL3 이후 영상 비용이 발생할 수 있습니다.")
+        st.caption("외부 게시: "+("설정됨 · HITL4 승인 필요" if publication_enabled else "비활성화 · 영상 시험 전용"))
+    pending=st.session_state.get("pending_task")
+    if pending:
+        response=api.http.get(api.base+"/tasks/"+pending,headers={"Authorization":"Bearer "+approver})
+        if response.status_code==404:
+            st.error("티켓을 찾을 수 없습니다. 서버가 재시작됐을 수 있습니다. 새 생성 요청을 보내지 말고 원장을 확인하세요.")
+            if st.button("티켓 표시 해제 · 작업 원장 확인"):
+                st.session_state.pop("pending_task",None)
+                st.rerun()
+            st.stop()
+        response.raise_for_status()
+        ticket=response.json()
+        if ticket["status"]=="RUNNING":
+            st.info("서버 작업 처리 중입니다. 이 화면을 새로고침해 상태를 확인하세요. 중복 생성하지 마세요.")
+            st.code(pending)
+            st.stop()
+        st.session_state.pop("pending_task",None)
+        if ticket["status"]=="ERROR":
+            st.error("작업 응답 오류: "+str(ticket["error"])+" · 현재 작업 상태와 감사 로그를 먼저 확인하세요.")
+        else:
+            remember_response(ticket["result"])
+    if health.get("busy"):
+        st.info("다른 요청을 처리 중입니다. 완료 후 상태 새로고침을 눌러주세요.")
+        st.stop()
+    with st.expander("새 Mock 작업" if mode=="mock" else "새 실제 통합 작업",expanded=False):
         with st.form("create_job"):
-            source=st.selectbox("출처",["oliveyoung","coupang"])
-            url=st.text_input("랭킹 URL",value="https://example.com/mock-ranking")
+            source=st.selectbox("출처",["oliveyoung","coupang"] if mode=="mock" else ["oliveyoung"])
+            url=st.text_input("랭킹 URL",value="https://example.com/mock-ranking" if mode=="mock" else
+                             "https://www.oliveyoung.co.kr/store/main/getBestList.do")
             limit=st.number_input("수집 상한",min_value=1,max_value=100,value=20)
             st.session_state.setdefault("event_id","manual-"+uuid4().hex)
             event_id=st.text_input("이벤트 ID · 동일 ID는 동일 작업",key="event_id")
-            create=st.form_submit_button("Mock 작업 생성",disabled=not trigger)
+            create=st.form_submit_button("Mock 작업 생성" if mode=="mock" else "실제 작업 시작",disabled=not trigger)
         if create:
-            created=api.call("POST","/jobs",{"request_id":event_id,"source":source,"source_url":url,"limit":limit,"mode":"mock"},trigger=True)
-            st.session_state["active_job"]=created["job_id"]
+            created=api.call("POST","/jobs",{"request_id":event_id,"source":source,"source_url":url,"limit":limit,"mode":mode},trigger=True)
+            remember_response(created)
+            if created.get("task_id"): st.rerun()
             st.success("작업 접수: "+created["status"])
     jobs=api.call("GET","/jobs?limit=100")["jobs"]
     if not jobs:
@@ -101,6 +139,9 @@ try:
             feedback=st.text_area("수정·재분석 사유")
             submit=st.form_submit_button("검토 결과 제출")
         if submit:
+            if stage=="video" and action=="approve" and not publication_enabled:
+                st.warning("외부 게시가 비활성화된 영상 시험 서버입니다. 게시 승인을 전송하지 않습니다.")
+                st.stop()
             body={k:review[k] for k in ("review_id","stage","target_hash")}|{"action":action}
             if stage=="product" and action in ("approve","reselect"): body["product_id"]=product_id
             if stage=="analysis" and action=="approve": body|={"product_id":product_id,"feature_ids":features,"image_ids":images}
@@ -108,7 +149,7 @@ try:
                 if not feedback.strip(): st.warning("수정·재분석 사유를 입력하세요."); st.stop()
                 body["feedback"]=feedback
             body["request_id"]=pending_id(body)
-            api.call("POST",f"/jobs/{job_id}/review",body)
+            remember_response(api.call("POST",f"/jobs/{job_id}/review",body))
             st.rerun()
     if payload.get("final_result"):
         st.subheader("최종 결과")
@@ -121,9 +162,13 @@ try:
         st.dataframe(payload["video_history"],hide_index=True)
     if snap["status"] in ("FAILED","MANUAL_REQUIRED","COMPENSATED"):
         st.warning(payload.get("error") or snap["status"])
+        if payload.get("error") in ("missing_credit_usage","credit_usage_unverified"):
+            st.info("영상 생성은 완료됐지만 비용 검증은 미완료입니다. 아래 재생은 HITL4 승인이나 게시를 의미하지 않습니다.")
+            response=api.http.get(api.base+f"/jobs/{job_id}/cost-pending/video",headers={"Authorization":"Bearer "+approver})
+            if response.status_code==200: st.video(response.content)
         if payload.get("recovery"): st.json(payload["recovery"])
         if st.button("승인 원장·체크포인트 안전 대조"):
-            api.call("POST",f"/jobs/{job_id}/reconcile")
+            remember_response(api.call("POST",f"/jobs/{job_id}/reconcile"))
             st.rerun()
     with st.expander("감사 로그·외부 작업 장부"):
         st.json(api.call("GET",f"/jobs/{job_id}/events"))

@@ -33,3 +33,21 @@ def quality_report(snapshot, artifact_root):
         raise FileNotFoundError("품질 보고서 없음")
     if path.stat().st_size>1_000_000: raise ValueError("품질 보고서 크기 초과")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cost_pending_file(snapshot, artifact_root):
+    """Inspection only; this never creates HITL4 approval or confirms credits."""
+    payload=snapshot["payload"]
+    if snapshot["status"]!="MANUAL_REQUIRED" or payload.get("error") not in (
+        "missing_credit_usage","credit_usage_unverified"):
+        raise FileNotFoundError("비용 확인 대기 중인 완료 영상이 아닙니다")
+    video=payload.get("video_result") or {}
+    request=payload.get("video_request") or {}
+    if video.get("status")!="COMPLETED" or not request.get("operation_id") or (
+        video.get("operation_id"),video.get("video_version"))!=(request.get("operation_id"),request.get("video_version")):
+        raise ValueError("영상 작업 기록 불일치")
+    # Reuse the exact same root/type/hash file verification as the review endpoint.
+    target={"video":video}
+    inspection={"status":"WAITING_VIDEO_APPROVAL","payload":payload,
+                "review":{"stage":"video","target":target,"target_hash":content_hash(target)}}
+    return review_file(inspection,artifact_root)
