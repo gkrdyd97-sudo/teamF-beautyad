@@ -32,8 +32,8 @@ class RehearsalTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp) / "run"
             save_report(report, directory)
-            before = (directory / "results.json").read_text()
-            self.assertIn("미검증", (directory / "summary.md").read_text())
+            before = (directory / "results.json").read_text(encoding="utf-8")
+            self.assertIn("미검증", (directory / "summary.md").read_text(encoding="utf-8"))
             with self.assertRaises(FileExistsError):
                 save_report(report, directory)
-            self.assertEqual((directory / "results.json").read_text(), before)
+            self.assertEqual((directory / "results.json").read_text(encoding="utf-8"), before)
