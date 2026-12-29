@@ -162,4 +162,3 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8020/jobs/<job>/cost-confir
 - 갱신 실패 시 빈 토큰 → 쓰기 전에 '인증 필요'로 멈춘다(재전송 없음). 토큰 값은 출력·기록하지 않는다.
 - 쓰기 없이 확인: `uv run --locked --env-file .env python -m app.integrations.google_auth --check`
   (갱신 + 테스트 폴더 읽기·쓰기 가능 여부만 확인)
-
