@@ -43,8 +43,10 @@ def preflight():
     if os.environ.get("LIVE_PUBLICATION") == "enabled":
         if os.environ.get("ENABLE_EXTERNAL_WRITES") != "approved-test-only":
             errors.append("ENABLE_EXTERNAL_WRITES 별도 승인 필요")
-        for name in ("GOOGLE_ACCESS_TOKEN", "GOOGLE_DRIVE_FOLDER_ID", "GOOGLE_SHEETS_ID",
-                     "SLACK_BOT_TOKEN", "SLACK_TEST_CHANNEL_ID"):
+        from app.integrations.google_auth import refresh_configured
+        if not refresh_configured() and not os.environ.get("GOOGLE_ACCESS_TOKEN"):
+            errors.append("GOOGLE_ACCESS_TOKEN 또는 GOOGLE_CLIENT_ID·GOOGLE_CLIENT_SECRET·GOOGLE_REFRESH_TOKEN 미설정")
+        for name in ("GOOGLE_DRIVE_FOLDER_ID", "GOOGLE_SHEETS_ID", "SLACK_BOT_TOKEN", "SLACK_TEST_CHANNEL_ID"):
             if not os.environ.get(name):
                 errors.append(name + " 미설정")
     try:

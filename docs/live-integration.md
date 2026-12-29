@@ -151,3 +151,14 @@ $h=@{Authorization="Bearer $env:LOCAL_APPROVER_TOKEN"}
 $b=@{request_id="cost-<job>";operation_id="<job>:video:1";video_sha256="<qa의 sha>";used_credits_exact=51.6;evidence="거래 내역: Kling … + Seed Audio …"}|ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8020/jobs/<job>/cost-confirmation -Headers $h -Body $b -ContentType "application/json; charset=utf-8"
 ```
+
+## Google 토큰 자동 갱신
+
+`GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`GOOGLE_REFRESH_TOKEN`이 모두 있으면 `ExternalPublication.from_env()`가
+1시간짜리 접근 토큰을 필요할 때 새로 받는다(`app/integrations/google_auth.py`). 없으면 기존 `GOOGLE_ACCESS_TOKEN`.
+
+- 갱신 토큰은 **직접 만든 OAuth 클라이언트**로 받아야 한다. OAuth Playground 기본 클라이언트로 받은 갱신 토큰은 24시간 뒤 끊긴다.
+- OAuth 동의 화면이 '테스트' 상태면 갱신 토큰은 7일 유효. 끊기면(`invalid_grant`) 다시 발급한다.
+- 갱신 실패 시 빈 토큰 → 쓰기 전에 '인증 필요'로 멈춘다(재전송 없음). 토큰 값은 출력·기록하지 않는다.
+- 쓰기 없이 확인: `uv run --locked --env-file .env python -m app.integrations.google_auth --check`
+  (갱신 + 테스트 폴더 읽기·쓰기 가능 여부만 확인)
