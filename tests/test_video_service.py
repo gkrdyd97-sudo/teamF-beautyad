@@ -157,6 +157,14 @@ class VideoServiceTest(unittest.TestCase):
                 svc.submit_video(request)
         self.assertFalse(server.calls)
         with patch.object(svc, "_fetch_image", return_value=self.png((1080, 1920))):
+            with self.assertRaisesRegex(ValueError, "고정 모델"):
+                svc.submit_video(request)
+        self.assertFalse(server.calls)
+        from app.video.model_reference import start_frame
+        from io import BytesIO
+        buf = BytesIO()
+        start_frame().save(buf, "PNG")
+        with patch.object(svc, "_fetch_image", return_value=buf.getvalue()):
             self.assertEqual(svc._start_image_warnings(request, self.png((60, 60), (205, 185, 232))), [])
             self.assertIn("배경색", svc._start_image_warnings(request, self.png((60, 60), (110, 170, 225)))[0])
 

@@ -248,9 +248,14 @@ class HiggsfieldVideo:
         from PIL import Image
         with Image.open(BytesIO(self._fetch_image(request.reference_image_url))) as im:
             width, height = im.size
-            start_color = edge_color(im.convert("RGB"))
+            portrait = im.convert("RGB")
+            start_color = edge_color(portrait)
         if abs(width * 16 - height * 9) > 0.01 * height * 9 or width < START_MIN[0] or height < START_MIN[1]:
             raise ValueError(f"시작 이미지는 9:16, {START_MIN[0]}x{START_MIN[1]} 이상이어야 함(현재 {width}x{height})")
+        from app.video.model_reference import start_frame
+        expected = start_frame()
+        if portrait.size != expected.size or portrait.tobytes() != expected.tobytes():
+            raise ValueError("고정 모델과 다른 시작 이미지입니다. output/model-start.png 원본을 승인하세요.")
         if packshot_bytes is None:
             return []
         with Image.open(BytesIO(packshot_bytes)) as im:

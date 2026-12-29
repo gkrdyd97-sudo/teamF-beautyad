@@ -225,6 +225,14 @@ class CreativeServiceTest(unittest.TestCase):
         self.assertIn("[0-3s]", script.video_prompt)
         self.assertIn("정지 포즈 금지", llm.calls[0][0])
 
+    def test_fixed_model_precedes_product(self):
+        model = IMAGES[0].model_copy(update={"image_id": "model:teamf",
+                                             "image_url": "https://example.com/model.png"})
+        svc, _ = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, FEATURES, verified_images=[*IMAGES, model], version=1)
+        self.assertEqual(str(script.reference_image_url), str(model.image_url))
+        self.assertIn("heart pendant", script.video_prompt)
+
     def test_packshot_becomes_end_frame_not_start_frame(self):
         pack = IMAGES[0].model_copy(update={"image_id": "packshot:front",
                                             "image_url": "https://example.com/pack.jpg"})

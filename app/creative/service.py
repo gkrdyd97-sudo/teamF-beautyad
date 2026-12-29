@@ -270,7 +270,9 @@ def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "", continuity: s
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
     parts.append("Keep the same woman, outfit, background, lighting and product label in every shot; "
-                 "never change location. " + (f"{continuity} " if continuity else "") + NATURAL + " "
+                 "Match the start portrait's face, dark brown waves, silver hoops, heart pendant, "
+                 "black top, ivory cardigan and lavender background; never change location. "
+                 + (f"{continuity} " if continuity else "") + NATURAL + " "
                  "Avoid: face morphing, extra fingers, deformed hands, other people's hands, warped label, "
                  "duplicate products, on-screen text, flicker, exaggerated expressions, "
                  "oily or sweaty skin" + (f", {avoid}" if avoid else "") + ".")
@@ -312,6 +314,7 @@ class BeautyCreative:
             raise ValueError(f"예상 크레딧 {estimated}가 한도 {self.credit_limit} 초과")
 
         shades, reference = _shades(product, verified, images)
+        reference = next((i for i in images if i.image_id == "model:teamf"), reference)
         effect = select_effect(verified) if not shades and (self.duration, self.scene_count) == (20, 5) else None
         count = len(DURATIONS) if effect else self.scene_count
         comparison = comparison_for(approved, effect[0]) if effect and self.allow_comparison else None
