@@ -28,7 +28,7 @@ from app.video.narration import (DEFAULT_ENGINE, DEFAULT_VOICE, mix, music_param
                                  schedule, tts_params)
 from app.video.overlay import (END_FADE, SIZES, WIDTH, caption_layers, fits, edge_color, end_card_layer, end_text_layers, render,
                                tools)
-from app.video.quality import check as quality_check, concat, final_check, write_report
+from app.video.quality import check as quality_check, concat, final_check, last_frame, write_report
 
 END_CARD_SECONDS = 2
 
@@ -170,7 +170,8 @@ class HiggsfieldVideo:
                  download_dir: str | Path | None = None, status_attempts: int = 2, captions: bool = False,
                  voice: str | None = DEFAULT_VOICE, voice_engine: str = DEFAULT_ENGINE, music: bool = True,
                  poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep,
-                 resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True):
+                 resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True,
+                 chain: bool = True):
         if resolution not in SIZES:
             raise ValueError(f"해상도는 {sorted(SIZES)} 중 하나")
         self.mcp = mcp or HiggsfieldMcp()
@@ -195,6 +196,11 @@ class HiggsfieldVideo:
         self._warnings: dict[str, list[str]] = {}
         self._splits: dict[str, list[float]] = {}
         self._finals: dict[str, dict] = {}   # 최종본 검사 기준(기대 크기·길이·비교 구간·내레이션 일정)
+        # 이어 받기(chain): 나눠 생성할 때 뒷부분을 앞부분 마지막 프레임에서 시작한다. 두 부분이 같은 사진에서
+        # 시작하면 연결 지점에서 자세·손·표정이 처음 사진으로 튄다. 대신 앞부분이 끝나야 뒷부분을 보내므로
+        # 생성 시간이 약 2배다. op → {"params": 뒷부분 요청, "state": waiting|uncertain|submitted}
+        self.chain = chain
+        self._chained: dict[str, dict] = {}
 
     def build_params(self, request: VideoRequest) -> dict[str, Any]:
         script = request.approved_script.script
@@ -227,12 +233,15 @@ class HiggsfieldVideo:
             bounds.append(t)
         if not self.split_at or self.split_at not in bounds[:-1]:
             return [params]
-        from app.creative.service import LOOK
-        tail_at = script.video_prompt.find("Keep the same woman")
-        tail = script.video_prompt[tail_at:] if tail_at >= 0 else ""
+        from app.creative.service import LOOK, NATURAL
+        # 앞머리(화면 느낌·고정 규칙: 첫 컷 표시 전)와 꼬리(촬영 기준·금지 목록)는 두 부분 모두에 붙인다.
+        prompt = script.video_prompt
+        head_end, tail_at = prompt.find("[0-"), prompt.find(NATURAL)
+        head = prompt[:head_end].strip() if head_end > 0 else LOOK + "."
+        tail = prompt[tail_at:] if tail_at >= 0 else ""
         parts = []
         for a, b in ((0, self.split_at), (self.split_at, script.duration_seconds)):
-            segs, t = [LOOK + "."], 0
+            segs, t = [head], 0
             for scene in script.scenes:
                 if a <= t < b:
                     text = scene.video_prompt.strip().removeprefix(LOOK + ".").strip()
@@ -363,6 +372,9 @@ class HiggsfieldVideo:
         # 앞부분 비용은 이미 쓴 것이므로 UNKNOWN으로 넘기고 운영자가 확인한다.
         self._submitted[request.operation_id] = unknown("SUBMISSION_UNKNOWN")
         task_ids = []
+        if self.chain and len(parts) > 1:
+            self._chained[request.operation_id] = {"params": parts[1], "state": "waiting"}
+            parts = parts[:1]   # 뒷부분은 앞부분이 끝난 뒤 그 마지막 프레임으로 보낸다(_continue_chain)
         for part in parts:
             try:
                 data = self.mcp.call_tool("generate_video", {"params": part})
@@ -394,6 +406,7 @@ class HiggsfieldVideo:
             result = self._status_once(operation_id, provider_task_id, video_version)
             if result.status != "PROCESSING" or waited >= self.poll_wait:
                 return result
+            provider_task_id = result.provider_task_id   # 이어 받기로 뒷부분을 보냈으면 'id1+id2'로 바뀐다
             self._sleep(self.poll_interval)
             waited += self.poll_interval
 
@@ -402,33 +415,15 @@ class HiggsfieldVideo:
         def result(status: str, **kw) -> VideoResult:
             return VideoResult(operation_id=operation_id, video_version=video_version,
                                provider_task_id=provider_task_id, status=status, **kw)
+        tasks = provider_task_id.split("+")   # 나눠 생성했으면 'id1+id2'
+        if operation_id in self._chained and len(tasks) == 1:
+            return self._continue_chain(operation_id, tasks[0], video_version)
         urls = []
-        for task in provider_task_id.split("+"):   # 나눠 생성했으면 'id1+id2'
-            data = None
-            for _ in range(self.status_attempts):
-                try:
-                    data = self.mcp.call_tool("job_status", {"jobId": task})
-                    break
-                except (McpError, httpx.HTTPError, ValueError):
-                    continue
-            if not isinstance(data, dict):
-                return result("UNKNOWN", error_code="STATUS_UNAVAILABLE")
-            item = data.get("generation") or data.get("job") or data
-            if (item.get("id") or item.get("jobId")) != task:
-                return result("UNKNOWN", error_code="STATUS_ID_MISMATCH")
-            status = str(item.get("status", "")).lower()
-            if status in RUNNING:
-                return result("PROCESSING", used_credits=0)
-            if status in FAILED:
-                # 확정 실패: 원인 기록. 환급을 가정하지 않으므로 비용은 0이 아니라 '모름'(None)으로 둔다.
-                return result("FAILED", error_code=f"PROVIDER_{status.upper()}")
-            if status not in DONE:
-                return result("UNKNOWN", error_code="STATUS_UNRECOGNIZED")
-            results = item.get("results") or {}
-            url = results.get("rawUrl") or results.get("url") if isinstance(results, dict) else None
-            if not isinstance(url, str) or not re.fullmatch(r"https://\S+", url):
-                return result("UNKNOWN", error_code="VIDEO_URL_MISSING")
-            urls.append(url)
+        for task in tasks:
+            got = self._task(task)
+            if isinstance(got, tuple):
+                return result(got[0], **got[1])
+            urls.append(got)
         voices = self._voice_urls(operation_id)
         if voices == "PROCESSING":
             return result("PROCESSING", used_credits=0)  # 영상은 끝났고 음성 대기
@@ -455,6 +450,97 @@ class HiggsfieldVideo:
             return result("UNKNOWN", error_code="DOWNLOAD_FAILED")
         return result("COMPLETED", artifact_ref=str(path), video_sha256=sha,
                       used_credits=self._estimated.get(operation_id))
+
+    def _task(self, task: str):
+        """생성 작업 하나 조회. 끝났으면 영상 주소(str), 아니면 (상태, VideoResult 추가 값)."""
+        data = None
+        for _ in range(self.status_attempts):
+            try:
+                data = self.mcp.call_tool("job_status", {"jobId": task})
+                break
+            except (McpError, httpx.HTTPError, ValueError):
+                continue
+        if not isinstance(data, dict):
+            return "UNKNOWN", {"error_code": "STATUS_UNAVAILABLE"}
+        item = data.get("generation") or data.get("job") or data
+        if (item.get("id") or item.get("jobId")) != task:
+            return "UNKNOWN", {"error_code": "STATUS_ID_MISMATCH"}
+        status = str(item.get("status", "")).lower()
+        if status in RUNNING:
+            return "PROCESSING", {"used_credits": 0}
+        if status in FAILED:
+            # 확정 실패: 원인 기록. 환급을 가정하지 않으므로 비용은 0이 아니라 '모름'(None)으로 둔다.
+            return "FAILED", {"error_code": f"PROVIDER_{status.upper()}"}
+        if status not in DONE:
+            return "UNKNOWN", {"error_code": "STATUS_UNRECOGNIZED"}
+        results = item.get("results") or {}
+        url = results.get("rawUrl") or results.get("url") if isinstance(results, dict) else None
+        if not isinstance(url, str) or not re.fullmatch(r"https://\S+", url):
+            return "UNKNOWN", {"error_code": "VIDEO_URL_MISSING"}
+        return url
+
+    def _continue_chain(self, operation_id: str, task: str, video_version: int) -> VideoResult:
+        """앞부분이 끝나면 마지막 프레임을 올려 뒷부분을 한 번만 보낸다. HITL 3에서 승인한 같은 작업의 나머지 절반이다.
+        뒷부분 제출 응답이 불확실하면 다시 보내지 않는다(SPLIT_SUBMIT_PARTIAL, 운영자 확인)."""
+        def result(status: str, task_id: str = task, **kw) -> VideoResult:
+            return VideoResult(operation_id=operation_id, video_version=video_version,
+                               provider_task_id=task_id, status=status, **kw)
+        chain = self._chained[operation_id]
+        if chain["state"] != "waiting":
+            return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
+        got = self._task(task)
+        if isinstance(got, tuple):
+            return result(got[0], **got[1])
+        try:   # 여기까지는 뒷부분 비용이 없다. 실패하면 다음 조회에서 다시 시도할 수 있다.
+            path, _ = self._download(f"{operation_id}-part1", got)
+            frame = last_frame(tools()[0], path)
+            path.unlink(missing_ok=True)
+            start = self._upload_image(frame, re.sub(r"[^A-Za-z0-9_-]", "_", operation_id) + "-seam.png")
+        except (McpError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return result("UNKNOWN", error_code="CHAIN_FRAME_FAILED")
+        params = {**chain["params"], "medias": [{"role": "start_image", "value": start}]
+                  + [m for m in chain["params"]["medias"] if m.get("role") != "start_image"]}
+        chain["state"] = "uncertain"
+        try:
+            data = self.mcp.call_tool("generate_video", {"params": params})
+        except McpError as exc:
+            if str(exc).startswith(("AUTH_", "RPC_ERROR")):   # 서버가 받기 전에 거절: 생성 안 됨
+                chain["state"] = "waiting"
+                return result("UNKNOWN", error_code="SPLIT_SECOND_REJECTED")
+            return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
+        except (httpx.HTTPError, ValueError):
+            return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
+        results = data.get("results") if isinstance(data, dict) else None
+        second = results[0].get("id") if isinstance(results, list) and len(results) == 1 else None
+        if not isinstance(second, str) or not second.strip() or "+" in second:
+            return result("UNKNOWN", error_code="SPLIT_SUBMIT_PARTIAL")
+        chain["state"] = "submitted"
+        return result("PROCESSING", task_id=f"{task}+{second}", used_credits=0)
+
+    def _upload_image(self, data: bytes, filename: str) -> str:
+        """Higgsfield 업로드(media_upload → PUT → media_confirm). 생성이 아니라 비용 없음. 업로드 ID를 돌려준다."""
+        reply = self.mcp.call_tool("media_upload", {"filename": filename})
+
+        def find(node):
+            if isinstance(node, dict):
+                if "upload_url" in node:
+                    return node
+                node = list(node.values())
+            if isinstance(node, list):
+                for child in node:
+                    hit = find(child)
+                    if hit:
+                        return hit
+            return None
+        item = find(reply) or {}
+        url, media = item.get("upload_url"), item.get("media_id") or item.get("id")
+        if not isinstance(url, str) or not url.startswith("https://") or not isinstance(media, str) or not media:
+            raise ValueError("업로드 주소를 받지 못함")
+        resp = self.download_client.put(url, content=data, headers={"content-type": "image/png"}, timeout=60)
+        if resp.status_code != 200:   # 업로드 주소에는 인증 헤더를 보내지 않는다
+            raise ValueError(f"업로드 실패 HTTP {resp.status_code}")
+        self.mcp.call_tool("media_confirm", {"type": "image", "media_id": media})
+        return media
 
     def _quality(self, operation_id: str, path: Path) -> dict:
         """원본 자동 품질 검사 결과를 영상 옆 .qa.json으로 남긴다(HITL 4 참고용). 검사 실패는 무시한다."""

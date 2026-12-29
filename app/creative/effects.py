@@ -36,11 +36,12 @@ AREA_MOTIFS = {
                      "a soft highlight glides along her firm right cheek contour."),
 }
 CONCERNS = {
-    "탄력": "as if checking the firmness of her {spot}", "보습": "as if her {spot} feels dry",
-    "진정": "as if her {spot} feels sensitive", "광채": "as if her {spot} looks dull",
+    # 부위가 단수·복수(lips)로 바뀌어도 문법이 맞게 동사 없이 쓴다.
+    "탄력": "as if checking the firmness of her {spot}", "보습": "as if concerned about dryness on her {spot}",
+    "진정": "as if concerned about sensitivity on her {spot}", "광채": "as if concerned about dullness on her {spot}",
     "미백": "as if her skin tone looks uneven", "톤업": "as if her skin tone looks uneven",
     "주름": "as if noticing fine lines around her {spot}", "모공": "as if her pores look noticeable",
-    "자외선": "squinting slightly at bright light", "발색": "as if her {spot} look pale",
+    "자외선": "squinting slightly at bright light", "발색": "as if concerned about pale color on her {spot}",
 }
 AREA_HOOKS = {
     ("face", "탄력"): ("She gently traces her right jawline with her right fingertips, eyes open, "
@@ -59,8 +60,9 @@ def hook(name: str, form) -> str:
 
 
 # 마지막 컷: 모델이 제품을 든 채 끝까지 미소. 제품 단독 장면은 편집에서 실제 사진으로 붙인다.
-ENDING = ("She keeps smiling softly at the camera, holding the product in her left hand beside her face "
-          "until the end.")
+ENDING = "She keeps smiling softly at the camera, holding the product in her left hand beside her face."
+# 컷마다 카메라 움직임 1개만. 대본 LLM이 컷마다 팬·슬라이드·푸시인을 제각각 넣어 흔들렸다(12/29 실제 대본 시험).
+CAMERA = ("Static camera.", "Static camera.", "Static camera.", "Very slow, gentle push-in.", "Slow, gentle pull-back.")
 
 
 def select_effect(features: list[VerifiedFeature]):
@@ -96,19 +98,31 @@ def apply_effect(plan, effect, comparison=None, form=None):
     if tuple(s.get("seconds") for s in plan.get("scenes", [])) != DURATIONS:
         return ["효능 시각화 컷 길이 오류: 3, 3, 4, 7, 3초 순서"]
     scenes = plan["scenes"]
-    scenes[0]["video_prompt"] = f"{scenes[0]['video_prompt'].strip()} {hook(name, form)}"
-    scenes[1]["video_prompt"] = f"{scenes[1]['video_prompt'].strip()} {form.intro}"
-    scenes[2]["video_prompt"] = f"{scenes[2]['video_prompt'].strip()} {form.apply}"
-    scenes[4]["video_prompt"] = f"{scenes[4]['video_prompt'].strip()} {ENDING}"
+    # 이 구성은 컷마다 동작을 코드가 정한다. 대본 LLM의 영어 화면 문장은 쓰지 않는다: 실제 대본 시험에서
+    # 같은 컷 안에 라벨 방향·제품 위치(화장대)·동작이 우리 문장과 충돌했고 같은 동작이 두 번씩 들어갔다.
+    # 사람이 HITL 3에서 보는 컷 설명도 실제로 만들 화면과 같게 바꾼다. 대사·자막은 LLM 것을 쓴다.
+    fixed = [
+        (hook(name, form), f"{name} 고민: 오른손 끝으로 {form.spot_ko} 쪽을 살짝 만진다"),
+        (form.intro, "왼손으로 제품을 가슴 높이에 자연스럽게 들고 라벨을 정면으로 보여준다"),
+        (form.apply, form.apply_ko),
+        None,
+        (ENDING, "왼손에 제품을 얼굴 옆에 든 채 카메라를 보며 미소 짓는다"),
+    ]
+    for scene, camera, item in zip(scenes, CAMERA, fixed):
+        if item:
+            scene["video_prompt"] = f"{item[0]} {camera}"
+            scene["description"] = item[1]
     shot = scenes[3]
     shot.update(
         description=("10~17초 모델이 볼을 손으로 가볍게 감싸고 얼굴을 빛 쪽으로 들어 볼 윤곽을 따라 빛이 흐르는 모습"
                      if (form.area, name) == ("face", "탄력")
                      else f"10~17초 같은 모델의 얼굴을 유지하며 {form.spot_ko} 중심으로 {name} 표현"),
-        video_prompt=("One continuous close-up of the same model in the same background as the first frame, "
-                      "full face centered and visible. "
-                      + motif(name, form) + " Keep her identity, facial geometry, skin texture and lighting constant. "
-                      "No cutaways, diagrams, text, face lifting, retouching or split screen."),
+        # 바디 제품은 팔이 화면에 있어야 효능 동작이 보인다. 얼굴 클로즈업 대신 미디엄 샷.
+        video_prompt=(("One continuous medium shot of the same model in the same background as the first frame, "
+                       "her face and left forearm both in frame. " if form.area == "body" else
+                       "One continuous close-up of the same model in the same background as the first frame, "
+                       "full face centered and visible. ")
+                      + motif(name, form) + f" {CAMERA[3]} Same face and lighting throughout. No cutaways or split screen."),
     )
     if comparison:
         kind = COMPARISON.fullmatch(comparison.image_id)[1]

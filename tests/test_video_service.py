@@ -57,7 +57,7 @@ class FakeServer:
         self.replies, self.calls, self.downloads = list(replies), [], []
 
     def __call__(self, req):
-        if req.method == "GET":
+        if req.method in ("GET", "PUT"):
             self.downloads.append(req)
             return self.replies.pop(0)
         msg = json.loads(req.content)
@@ -139,6 +139,107 @@ class VideoServiceTest(unittest.TestCase):
         self.assertEqual([p["duration"] for p in parts], [10, script.duration_seconds - 10])
         self.assertTrue(all(p["medias"] == parts[0]["medias"] and p["resolution"] == "1080p" for p in parts))
         self.assertTrue(parts[1]["prompt"].count("[0-") == 1 and "Keep the same woman" in parts[1]["prompt"])
+
+    def chain_request(self):
+        request = make_request()
+        script = request.approved_script.script
+        script.scenes = [Scene(seconds=10, description="앞", video_prompt="Applies cream"),
+                         Scene(seconds=10, description="뒤", video_prompt="Close-up smile")]
+        script.video_prompt = ("LOOK. Keep the same woman. [0-10s] Applies cream [10-20s] Close-up smile "
+                               "Natural blinking and breathing, visible baby hairs, no heavy retouching; "
+                               "slow movements with gentle ease-in and ease-out; relaxed natural smile; "
+                               "no sudden zoom, whip pan or camera spin. Avoid: flicker.")
+        return request
+
+    def chain_svc(self, *replies, **kw):
+        server = FakeServer(*replies)
+        svc = HiggsfieldVideo(HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(server)), token="t"),
+                              download_dir=self.tmp.name, voice=None, check_start_image=False, split_at=10, **kw)
+        return svc, server
+
+    def generated(self, server):
+        return [json.loads(c.content)["params"]["arguments"] for c in server.calls
+                if json.loads(c.content)["params"]["name"] == "generate_video"]
+
+    def test_chain_sends_second_half_from_first_half_last_frame(self):
+        # 앞부분만 먼저 보내고, 끝나면 그 마지막 프레임을 올려 뒷부분 시작 이미지로 쓴다(연결 지점 자세 튐 방지).
+        done = {"generation": {"id": "a", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/a.mp4"}}}
+        svc, server = self.chain_svc(
+            tool_reply({"results": [{"id": "a"}]}),
+            tool_reply({"generation": {"id": "a", "status": "processing"}}),
+            tool_reply(done), httpx.Response(200, content=b"A"),
+            tool_reply({"uploads": [{"media_id": "m-1", "upload_url": "https://up.example.com/put"}]}),
+            httpx.Response(200), tool_reply({}),
+            tool_reply({"results": [{"id": "b"}]}))
+        request = self.chain_request()
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.last_frame", return_value=b"png-bytes"):
+            first = svc.submit_video(request)
+            self.assertEqual((first.status, first.provider_task_id), ("PROCESSING", "a"))
+            self.assertEqual(len(self.generated(server)), 1)
+            self.assertEqual(svc.get_video_status(request.operation_id, "a", 1).status, "PROCESSING")
+            second = svc.get_video_status(request.operation_id, "a", 1)
+        self.assertEqual((second.status, second.provider_task_id), ("PROCESSING", "a+b"))
+        gens = self.generated(server)
+        self.assertEqual(len(gens), 2)
+        part2 = gens[1]["params"]
+        self.assertEqual(part2["medias"][0], {"role": "start_image", "value": "m-1"})
+        self.assertEqual(part2["duration"], 10)
+        self.assertIn("[0-10s] Close-up smile", part2["prompt"])
+        self.assertIn("Keep the same woman", part2["prompt"])
+        put = [d for d in server.downloads if d.method == "PUT"][0]
+        self.assertEqual((put.content, put.headers.get("authorization")), (b"png-bytes", None))
+        # 같은 작업을 옛 ID로 다시 조회해도 뒷부분을 또 보내지 않는다.
+        self.assertEqual(svc.get_video_status(request.operation_id, "a", 1).error_code, "SPLIT_SUBMIT_PARTIAL")
+        self.assertEqual(len(self.generated(server)), 2)
+
+    def test_chain_never_resends_uncertain_second_half(self):
+        done = {"generation": {"id": "a", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/a.mp4"}}}
+        svc, server = self.chain_svc(
+            tool_reply({"results": [{"id": "a"}]}),
+            tool_reply(done), httpx.Response(200, content=b"A"),
+            tool_reply({"media_id": "m-1", "upload_url": "https://up.example.com/put"}),
+            httpx.Response(200), tool_reply({}),
+            httpx.ReadTimeout("lost"))
+        request = self.chain_request()
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.last_frame", return_value=b"png"):
+            svc.submit_video(request)
+            self.assertEqual(svc.get_video_status(request.operation_id, "a", 1).error_code, "SPLIT_SUBMIT_PARTIAL")
+            self.assertEqual(svc.get_video_status(request.operation_id, "a", 1).error_code, "SPLIT_SUBMIT_PARTIAL")
+        self.assertEqual(len(self.generated(server)), 2)
+
+    def test_chain_upload_failure_spends_nothing_on_second_half(self):
+        done = {"generation": {"id": "a", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/a.mp4"}}}
+        svc, server = self.chain_svc(
+            tool_reply({"results": [{"id": "a"}]}),
+            tool_reply(done), httpx.Response(200, content=b"A"),
+            tool_reply({"media_id": "m-1", "upload_url": "https://up.example.com/put"}),
+            httpx.Response(403))
+        request = self.chain_request()
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.last_frame", return_value=b"png"):
+            svc.submit_video(request)
+            self.assertEqual(svc.get_video_status(request.operation_id, "a", 1).error_code, "CHAIN_FRAME_FAILED")
+        self.assertEqual(len(self.generated(server)), 1)
+        self.assertEqual(svc._chained[request.operation_id]["state"], "waiting")
+
+    def test_poll_wait_follows_new_task_id_after_chain(self):
+        done = {"generation": {"id": "a", "status": "completed", "results": {"rawUrl": "https://cdn.example.com/a.mp4"}}}
+        svc, server = self.chain_svc(
+            tool_reply({"results": [{"id": "a"}]}),
+            tool_reply(done), httpx.Response(200, content=b"A"),
+            tool_reply({"media_id": "m-1", "upload_url": "https://up.example.com/put"}),
+            httpx.Response(200), tool_reply({}), tool_reply({"results": [{"id": "b"}]}),
+            tool_reply(done), tool_reply({"generation": {"id": "b", "status": "processing"}}),
+            poll_wait=20, poll_interval=20, sleep=lambda s: None)
+        request = self.chain_request()
+        with patch("app.video.service.tools", return_value=("ffmpeg", "font")), \
+                patch("app.video.service.last_frame", return_value=b"png"):
+            svc.submit_video(request)
+            result = svc.get_video_status(request.operation_id, "a", 1)
+        self.assertEqual((result.status, result.provider_task_id), ("PROCESSING", "a+b"))
+        self.assertEqual(len(self.generated(server)), 2)
 
     def test_resolution_must_be_known(self):
         with self.assertRaisesRegex(ValueError, "해상도"):

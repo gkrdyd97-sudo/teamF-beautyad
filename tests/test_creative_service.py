@@ -78,7 +78,7 @@ class CreativeServiceTest(unittest.TestCase):
                 self.assertIn(motif, script.scenes[3].video_prompt)
                 self.assertNotIn("이해를 돕기 위한 연출 이미지", script.scenes[3].description)
                 self.assertIn("[17-20s]", script.video_prompt)
-                self.assertIn("not oily or sweaty", script.video_prompt)
+                self.assertIn("oily or sweaty skin", script.video_prompt)
                 self.assertEqual(sum(s.seconds for s in script.scenes), 20)
 
     def test_any_product_gets_its_own_use_and_effect(self):
@@ -91,6 +91,8 @@ class CreativeServiceTest(unittest.TestCase):
             ("수분 아이크림", "보습", "under-eye area", "under-eye area", "tube"),
             ("모이스처 크림", "보습", "from the container as shown in the reference image", "dewy", "tube"),
             ("포어 클리어 앰플", "모공", "two or three drops", "skin texture", "tube"),
+            # 바디: 제품을 든 왼손의 팔에 바르므로 내려놓고, 효능 장면에 팔이 보여야 한다.
+            ("릴렉싱 바디로션 펌프", "보습", "sets the product aside", "left forearm both in frame", "tube"),
         ]
         for name, effect, apply_text, motif_text, absent in cases:
             with self.subTest(product=name):
@@ -232,6 +234,10 @@ class CreativeServiceTest(unittest.TestCase):
         script = svc.generate_script(PRODUCT, FEATURES, verified_images=[*IMAGES, model], version=1)
         self.assertEqual(str(script.reference_image_url), str(model.image_url))
         self.assertIn("heart pendant", script.video_prompt)
+        self.assertLess(script.video_prompt.index("heart pendant"), script.video_prompt.index("[0-"))
+        svc, _ = self.make(PLAN)  # 다른 모델 사진이면 팀 모델 외형을 강요하지 않는다
+        self.assertNotIn("heart pendant", svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES,
+                                                              version=1).video_prompt)
 
     def test_packshot_becomes_end_frame_not_start_frame(self):
         pack = IMAGES[0].model_copy(update={"image_id": "packshot:front",
@@ -245,6 +251,34 @@ class CreativeServiceTest(unittest.TestCase):
         svc, _ = self.make(PLAN)
         script = svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
         self.assertIn("실제 제품 사진(packshot:) 없음", script.scenes[-1].description)
+
+    def test_prompt_puts_locks_first_without_repeats(self):
+        # 망가지면 재생성해야 하는 규칙(사람·배경·제품·손)은 컷보다 앞에, 같은 지시는 한 번만.
+        element = IMAGES[0].model_copy(update={"image_id": "element:f37c5c8f-11d4-4f1b-9fed-8ffe10a93602"})
+        packshot = IMAGES[0].model_copy(update={"image_id": "packshot:p1"})
+        for name in ("워터 글로우 틴트", "수분 크림 튜브", "바디로션 펌프"):
+            with self.subTest(product=name):
+                plan = copy.deepcopy(PLAN)
+                for scene, seconds in zip(plan["scenes"], [3, 3, 4, 7, 3]):
+                    scene["seconds"] = seconds
+                svc, _ = self.make(plan)
+                product = PRODUCT.model_copy(update={"name": name})
+                feature = FEATURES[1].model_copy(update={"claim": "대표 효능: 보습"})
+                prompt = svc.generate_script(product, [FEATURES[0], feature, FEATURES[2]],
+                                             verified_images=[*IMAGES, element, packshot], version=1).video_prompt
+                first_cut = prompt.index("[0-")
+                for rule in ("Keep the same woman", "identical in every shot", "reference element",
+                             "Only her own two hands"):
+                    self.assertLess(prompt.index(rule), first_cut, rule)
+                self.assertLess(first_cut, prompt.index("Avoid:"))
+                for phrase in ("Exactly one product", "eyes open", "whole face", "other people's hands",
+                               "until the last frame"):
+                    self.assertLessEqual(prompt.count(phrase), 1, phrase)
+                self.assertNotRegex(prompt, r"lips (feels|looks|stays)|tube tip,")
+                # 효능 구성은 컷 동작을 코드가 정한다: LLM 화면 문장(초근접·물 위 제품 등)은 쓰지 않고 카메라는 컷당 1개.
+                self.assertNotIn("Extreme macro", prompt)
+                self.assertNotIn("water surface", prompt)
+                self.assertEqual(prompt.count("Static camera."), 3)
 
     def test_product_shape_locked_and_element_never_start_frame(self):
         element = IMAGES[0].model_copy(update={"image_id": "element:f37c5c8f-11d4-4f1b-9fed-8ffe10a93602",

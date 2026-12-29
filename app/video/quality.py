@@ -75,16 +75,51 @@ def write_report(path: Path, report: dict) -> Path:
     return out
 
 
-def concat(ffmpeg: str, parts: list[Path], out: Path) -> str:
-    """나눠 만든 영상을 첫 영상 크기로 맞춰 이어 붙인다(소리 없이, 소리는 내레이션·음악으로 넣는다)."""
+SEAM_FADE = 0.3   # 나눠 생성한 연결 지점 디졸브(초). 앞부분 마지막 프레임을 늘려 겹치므로 전체 길이는 그대로.
+
+
+def duration(ffmpeg: str, path: Path) -> float:
+    err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60).stderr
+    match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    if not match:
+        raise ValueError("영상 길이를 읽지 못함")
+    return int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
+
+
+def last_frame(ffmpeg: str, path: Path) -> bytes:
+    """영상 마지막 프레임 PNG. 뒷부분 생성의 시작 이미지로 써서 연결 지점에서 자세가 튀지 않게 한다."""
+    out = path.with_suffix(".last.png")
+    try:
+        subprocess.run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-sseof", "-0.5", "-i", str(path),
+                        "-update", "1", str(out)], check=True, timeout=120)
+        data = out.read_bytes()
+    finally:
+        out.unlink(missing_ok=True)
+    if not data:
+        raise ValueError("마지막 프레임 추출 실패")
+    return data
+
+
+def concat(ffmpeg: str, parts: list[Path], out: Path, fade: float = SEAM_FADE) -> str:
+    """나눠 만든 영상을 첫 영상 크기로 맞춰 이어 붙인다(소리 없이, 소리는 내레이션·음악으로 넣는다).
+    연결 지점마다 fade초 디졸브: 앞부분 끝 프레임을 fade초 늘린 뒤 겹쳐서 길이는 각 부분 합과 같다."""
     width, height = video_size(ffmpeg, parts[0])
     args = [ffmpeg, "-nostdin", "-y", "-loglevel", "error"]
     chain = []
     for i, part in enumerate(parts):
         args += ["-i", str(part)]
+        pad = f",tpad=stop_mode=clone:stop_duration={fade}" if fade and i < len(parts) - 1 else ""
         chain.append(f"[{i}:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
-                     f"crop={width}:{height},setsar=1,fps=24[p{i}]")
-    chain.append("".join(f"[p{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[v]")
+                     f"crop={width}:{height},setsar=1,fps=24,format=yuv420p{pad}[p{i}]")
+    if fade and len(parts) > 1:
+        label, offset = "p0", 0.0
+        for i in range(1, len(parts)):
+            offset += duration(ffmpeg, parts[i - 1])
+            chain.append(f"[{label}][p{i}]xfade=transition=fade:duration={fade}:offset={offset:.3f}[x{i}]")
+            label = f"x{i}"
+        chain.append(f"[{label}]null[v]")
+    else:
+        chain.append("".join(f"[p{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[v]")
     tmp = out.with_suffix(".concat.mp4")
     subprocess.run(args + ["-filter_complex", ";".join(chain), "-map", "[v]", "-c:v", "libx264", "-crf", "16",
                            "-pix_fmt", "yuv420p", str(tmp)], check=True, timeout=300)

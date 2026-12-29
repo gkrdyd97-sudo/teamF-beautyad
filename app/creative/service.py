@@ -26,7 +26,7 @@ LlmFn = Callable[[str, str], dict[str, Any]]
 
 # 모든 컷에 붙는 공통 화면 문장. 컷마다 화면 느낌을 맞춘다.
 LOOK = ("Photorealistic K-beauty commercial, natural skin texture with visible pores, "
-        "satin healthy finish, not oily or sweaty, soft diffused daylight, 85mm lens, "
+        "satin healthy finish, soft diffused daylight, 85mm lens, "
         "shallow depth of field, vertical 9:16, frontal to three-quarter angles only, no full profile")
 
 # 화장품 광고에서 쓰면 안 되는 표현(의약품 오인, 효과 보장, 경험담, 비교). 대본·자막·훅에 적용.
@@ -42,11 +42,10 @@ BANNED_PHRASES = (
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
 
 # 첫 컷이 정지 사진처럼 나오지 않게 항상 붙인다.
-HOOK_MOTION = ("She is already moving from the very first frame, eyes open with a slightly concerned look; "
-               "no static pose or frozen still.")
+HOOK_MOTION = "She is already moving from the very first frame; no static pose or frozen still."
 # 마지막 2초는 편집에서 실제 제품 사진(packshot:)으로 바꾼다. 영상 모델은 제품 단독 장면을 만들지 않는다.
 # (2차 시험에서 end_image를 쓰자 얼굴→제품이 겹쳐 녹는 전환이 생겼다.)
-END_FRAME = "Exactly one product. No product-only shot; she keeps holding it until the last frame."
+END_FRAME = "No product-only shot; she holds the product until the last frame."
 END_CARD_SECONDS = 2
 # 제품 형태 고정: 모든 영상에 붙이고, 승인된 제품 요소(element:)가 있으면 그것과 똑같이 그리게 한다.
 PRODUCT_LOCK = ("Exactly one product, identical in every shot: same shape, proportions, cap, colors and label layout; "
@@ -258,24 +257,27 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
 
 
 # AI 영상 티를 줄이는 공통 촬영 기준(12/28 리뷰). 길면 지시가 약해져 짧게 유지한다.
-NATURAL = ("Natural blinking and breathing, visible baby hairs, real skin texture without heavy retouching; "
+# 이 문장부터 끝까지가 꼬리(촬영 기준·금지 목록). 나눠 생성할 때도 이 위치로 잘라 붙인다(video.build_parts).
+NATURAL = ("Natural blinking and breathing, visible baby hairs, no heavy retouching; "
            "slow movements with gentle ease-in and ease-out; relaxed natural smile; "
            "no sudden zoom, whip pan or camera spin.")
+SAME_SCENE = "Keep the same woman, outfit, background and lighting in every shot; never change location."
+# 팀 고정 모델(model:teamf, assets/model)을 시작 이미지로 쓸 때만 외형을 고정한다. 다른 모델 사진에는 붙이지 않는다.
+MODEL_LOCK = ("Match the start portrait's face, dark brown waves, silver hoops, heart pendant, "
+              "black top, ivory cardigan and lavender background.")
 
 
-def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "", continuity: str = "") -> str:
-    """컷별 프롬프트를 시간 순서대로 합친다. 영상 한 개로 만들 때 쓰는 전체 프롬프트."""
-    parts, t = [LOOK + "."], 0
+def timeline_prompt(scenes: list[dict[str, Any]], avoid: str = "", continuity: str = "", lock: str = "") -> str:
+    """컷별 프롬프트를 시간 순서대로 합친다. 영상 한 개로 만들 때 쓰는 전체 프롬프트.
+    순서: 화면 느낌 → 고정 규칙(사람·배경·제품·손) → 컷별 → 촬영 기준·금지 목록.
+    영상 모델은 앞쪽 지시를 더 잘 지키므로 망가지면 다시 만들어야 하는 규칙을 컷보다 앞에 둔다."""
+    parts, t = [LOOK + ".", SAME_SCENE] + [x for x in (lock, continuity) if x], 0
     for s in scenes:
         parts.append(f"[{t}-{t + s['seconds']}s] {s['video_prompt'].strip()}")
         t += s["seconds"]
-    parts.append("Keep the same woman, outfit, background, lighting and product label in every shot; "
-                 "Match the start portrait's face, dark brown waves, silver hoops, heart pendant, "
-                 "black top, ivory cardigan and lavender background; never change location. "
-                 + (f"{continuity} " if continuity else "") + NATURAL + " "
-                 "Avoid: face morphing, extra fingers, deformed hands, other people's hands, warped label, "
-                 "duplicate products, on-screen text, flicker, exaggerated expressions, "
-                 "oily or sweaty skin" + (f", {avoid}" if avoid else "") + ".")
+    parts.append(NATURAL + " Avoid: face morphing, extra fingers, deformed hands, warped label, "
+                 "duplicate products, on-screen text, flicker, exaggerated expressions, oily or sweaty skin"
+                 + ("" if continuity else ", other people's hands") + (f", {avoid}" if avoid else "") + ".")
     return " ".join(parts)
 
 
@@ -325,7 +327,8 @@ class BeautyCreative:
             layout = (f"대표 효능은 {effect[1]} (hero_feature_id={effect[0]}). "
                       "고민 3초 → 제품 소개 3초 → 바르기 4초 → 모델 얼굴 클로즈업 7초 → 미소 짓는 모델과 제품 3초. "
                       f"4컷은 같은 모델을 계속 보여준다. {effect[1]}은(는) {form.spot_ko} 중심의 작은 동작과 빛으로 표현한다. "
-                      "생체 변화나 제품 효과를 단정하지 않는다.")
+                      "생체 변화나 제품 효과를 단정하지 않는다. "
+                      "내레이션·자막에는 좌우·부위 같은 연출 지시를 쓰지 않는다('오른쪽 볼에' 금지).")
             if comparison:
                 layout += " 11~17초 모델 얼굴 아래에 승인된 비교 원본을 별도 편집한다. 비교를 직접 생성하지 않는다."
         system = SYSTEM_PROMPT.format(duration=self.duration, scene_count=count, layout=layout,
@@ -377,7 +380,9 @@ class BeautyCreative:
             scenes=[Scene(seconds=s["seconds"],
                           description=f"{s['description'].strip()} | 자막: {s.get('subtitle', '').strip()}",
                           video_prompt=f"{LOOK}. {s['video_prompt'].strip()}") for s in scenes],
-            video_prompt=" ".join([timeline_prompt(scenes, form.avoid, form.continuity), PRODUCT_LOCK] + ([ELEMENT_LOCK] if element else [])),
+            video_prompt=timeline_prompt(scenes, form.avoid, form.continuity,
+                                         (f"{MODEL_LOCK} " if reference.image_id == "model:teamf" else "")
+                                         + PRODUCT_LOCK + (f" {ELEMENT_LOCK}" if element else "")),
             duration_seconds=self.duration, aspect_ratio=self.aspect_ratio,
             reference_image_url=reference.image_url, provider_model=self.provider_model,
             estimated_credits=estimated, credit_limit=self.credit_limit,

@@ -32,6 +32,23 @@ class QualityTest(unittest.TestCase):
         planned = quality.check(self.ffmpeg, joined, planned_cuts=[2.0])
         self.assertFalse(planned["unplanned_cuts"])
 
+    def test_seam_dissolve_keeps_length_and_last_frame_is_taken(self):
+        # 연결 지점 0.3초 디졸브: 길이는 두 부분 합 그대로, 지점 직후는 두 색이 섞인다.
+        a, b = self.clip("a.mp4", "red"), self.clip("b.mp4", "blue")
+        joined = self.tmp / "seam.mp4"
+        quality.concat(self.ffmpeg, [a, b], joined)
+        self.assertAlmostEqual(quality.duration(self.ffmpeg, joined), 4.0, delta=0.1)
+        from io import BytesIO
+        from PIL import Image
+        mid = subprocess.run([self.ffmpeg, "-loglevel", "error", "-ss", "2.15", "-i", str(joined), "-frames:v", "1",
+                              "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True).stdout
+        r, _, bl = Image.open(BytesIO(mid)).convert("RGB").getpixel((36, 64))
+        self.assertTrue(r > 40 and bl > 40, (r, bl))
+        with Image.open(BytesIO(quality.last_frame(self.ffmpeg, b))) as im:
+            r, _, bl = im.convert("RGB").getpixel((36, 64))
+        self.assertTrue(bl > 200 and r < 40)
+        self.assertFalse(list(self.tmp.glob("*.last.png")))
+
     def test_steady_clip_passes_and_bad_ratio_warned(self):
         self.assertFalse(quality.check(self.ffmpeg, self.clip("s.mp4", "0x9080c0"))["warnings"])
         report = quality.check(self.ffmpeg, self.clip("w.mp4", "0x9080c0", size="128x128"))

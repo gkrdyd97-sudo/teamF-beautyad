@@ -80,20 +80,24 @@ class ProductForm:
 
     @property
     def intro(self) -> str:
-        return ("She holds the product upright in her relaxed left hand at chest height, label facing the camera, "
+        return ("She holds the product upright in her relaxed left hand at chest height, label already facing "
+                "the camera without turning it, "
                 "natural grip with all five fingers, hand away from her chin and lips; no pinching or twisting.")
 
     @property
     def apply(self) -> str:
-        return (f"Medium close-up with her whole face visible. She {self.apply_en}, "
-                "for a sheer, natural finish. She applies with her own right hand only; no extreme macro.")
+        if self.area == "body":
+            # 제품을 든 왼손의 팔에 바르므로, 덜어낸 뒤 제품을 내려놓는다.
+            return (f"Her face and left forearm stay in frame. She {self.apply_en}. She sets the product aside "
+                    "out of frame before spreading. Sheer, natural finish; her right hand applies, no extreme macro.")
+        return (f"Her whole face stays visible. She {self.apply_en}. "
+                "Sheer, natural finish; her right hand applies, no extreme macro.")
 
     @property
     def continuity(self) -> str:
         """모든 장면 공통: 손·바른 쪽·제품 든 손을 고정한다."""
-        return (f"Continuity: she holds the product in her left hand and applies it with her right hand to her "
-                f"{self.spot}; the {self.spot} stays the treated area in every later shot. "
-                "Only her own two hands ever appear; no other person's hands.")
+        return (f"The product stays in her left hand whenever she holds it; her right hand applies it, "
+                f"always to her {self.spot}. Only her own two hands ever appear; no other person's hands.")
 
     @property
     def summary(self) -> str:
