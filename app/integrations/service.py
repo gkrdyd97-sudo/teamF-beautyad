@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 import httpx
 from .errors import ConfirmedNoWrite, OutcomeUnknown
+from .google_auth import google_token_provider
 
 MULTIPART_LIMIT=5*1024*1024
 MAX_BYTES=300*1024*1024
@@ -33,7 +34,8 @@ class ExternalPublication:
         return cls(drive_folder_id=os.environ.get("GOOGLE_DRIVE_FOLDER_ID",""),
             spreadsheet_id=os.environ.get("GOOGLE_SHEETS_ID",""),slack_channel_id=os.environ.get("SLACK_TEST_CHANNEL_ID",""),
             artifact_root=os.environ.get("VIDEO_ARTIFACT_ROOT","artifacts/video"),
-            google_token=lambda:os.environ.get("GOOGLE_ACCESS_TOKEN",""),slack_token=lambda:os.environ.get("SLACK_BOT_TOKEN",""),
+            # 갱신 토큰 3개가 있으면 1시간짜리 접근 토큰을 자동으로 새로 받고, 없으면 GOOGLE_ACCESS_TOKEN을 쓴다.
+            google_token=google_token_provider(),slack_token=lambda:os.environ.get("SLACK_BOT_TOKEN",""),
             enable_writes=os.environ.get("ENABLE_EXTERNAL_WRITES")=="approved-test-only",**kwargs)
 
     def close(self):
