@@ -239,6 +239,44 @@ class VideoServiceTest(unittest.TestCase):
                          ("UNKNOWN", "CHAIN_FIRST_TIMEOUT", "a"))
         self.assertEqual(len(self.generated(server)), 1)
 
+    def measured_svc(self, *replies):
+        server = FakeServer(*replies)
+        client = httpx.Client(transport=httpx.MockTransport(server))
+        return HiggsfieldVideo(HiggsfieldMcp(client, token="t"), download_dir=self.tmp.name, voice=None,
+                               split_at=None, check_start_image=False, measure_credits=True), server
+
+    def test_measured_credits_sum_video_spend_after_submit(self):
+        old = {"display_name": "Kling 4.0", "credits": -25, "action": "spend", "created_at": "2026-12-29T01:00:00Z"}
+        svc, server = self.measured_svc(
+            tool_reply({"items": [old], "next_cursor": 1}),                     # 제출 전 기준점
+            tool_reply({"results": [{"id": "job-hf-1"}]}),
+            tool_reply({"generation": {"id": "job-hf-1", "status": "completed",
+                                       "results": {"rawUrl": "https://cdn.example.com/v.mp4"}}}),
+            httpx.Response(200, content=b"video"),
+            tool_reply({"items": [
+                {"display_name": "Seed Audio 1.5", "credits": -0.32, "action": "spend", "created_at": "2026-12-29T02:00:03Z"},
+                {"display_name": "Kling 4.0", "credits": -50, "action": "spend", "created_at": "2026-12-29T02:00:02Z"},
+                {"display_name": "ElevenLabs Music v2.5", "credits": -3.06, "action": "spend", "created_at": "2026-12-29T02:00:01Z"},
+                old], "next_cursor": 4}))
+        request = make_request()
+        svc.submit_video(request)
+        result = svc.get_video_status(request.operation_id, "job-hf-1", 1)
+        self.assertEqual((result.status, result.used_credits), ("COMPLETED", 50))   # 예상치 60이 아닌 실제 영상 지출
+        report = json.loads(Path(result.artifact_ref).with_suffix(".qa.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["credits"]["other"], 3.38)
+        self.assertEqual(len(report["credits"]["items"]), 3)
+
+    def test_unmeasurable_credits_are_none_not_estimate(self):
+        svc, _ = self.measured_svc(
+            httpx.ReadTimeout("lost"), tool_reply({"results": [{"id": "job-hf-1"}]}),
+            tool_reply({"generation": {"id": "job-hf-1", "status": "completed",
+                                       "results": {"rawUrl": "https://cdn.example.com/v.mp4"}}}),
+            httpx.Response(200, content=b"video"))
+        request = make_request()
+        svc.submit_video(request)
+        result = svc.get_video_status(request.operation_id, "job-hf-1", 1)
+        self.assertEqual((result.status, result.used_credits), ("COMPLETED", None))
+
     def test_resolution_must_be_known(self):
         with self.assertRaisesRegex(ValueError, "해상도"):
             HiggsfieldVideo(HiggsfieldMcp(token="t"), resolution="4k")
