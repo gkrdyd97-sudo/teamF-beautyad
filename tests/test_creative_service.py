@@ -343,6 +343,36 @@ class CreativeServiceTest(unittest.TestCase):
         self.assertEqual([f["feature_id"] for f in payload["verified_features"]], ["F1", "F2", "F3"])
         self.assertEqual(payload["revision_feedback"], "더 밝게")
 
+    def test_unsafe_feature_is_held_from_script_input(self):
+        risky = FEATURES + [VerifiedFeature(feature_id="F9", product_id="TINT-1", claim="입술 각질 치료 효과",
+                                            evidence_ids=["E1"], **APPROVED)]
+        svc, llm = self.make(PLAN)
+        script = svc.generate_script(PRODUCT, risky, verified_images=IMAGES, version=1)
+        payload = json.loads(llm.calls[0][1])
+        self.assertNotIn("F9", [f["feature_id"] for f in payload["verified_features"]])
+        self.assertIn("광고 문구에서 뺀 승인 특징: F9", script.scenes[-1].description)
+
+    def test_only_unsafe_features_stop_before_llm(self):
+        risky = [VerifiedFeature(feature_id="F9", product_id="TINT-1", claim="피부 재생 100%",
+                                 evidence_ids=["E1"], **APPROVED)]
+        svc, llm = self.make(PLAN)
+        with self.assertRaisesRegex(ValueError, "광고 문구로 쓸 수 있는 승인 특징 없음"):
+            svc.generate_script(PRODUCT, risky, verified_images=IMAGES, version=1)
+        self.assertEqual(llm.calls, [])
+
+    def test_improve_needs_functional_certification(self):
+        from app.creative.service import ad_safe, validate_plan
+        self.assertFalse(ad_safe("주름 개선"))
+        self.assertTrue(ad_safe("식약처 기능성 주름 개선 인증"))
+        plan = copy.deepcopy(PLAN)
+        plan["scenes"][1]["narration"] = "주름 개선 기능성 크림"
+        certified = [VerifiedFeature(feature_id="F1", product_id="TINT-1", claim="식약처 기능성 주름 개선 인증",
+                                     evidence_ids=["E1"], **APPROVED)]
+        errors = validate_plan(plan, certified, duration=20, scene_count=len(plan["scenes"]))
+        self.assertFalse([e for e in errors if "인증 근거" in e])
+        errors = validate_plan(plan, FEATURES, duration=20, scene_count=len(plan["scenes"]))
+        self.assertIn("인증 근거 없는 표현: 개선", errors)
+
     def test_retries_once_with_errors_then_succeeds(self):
         bad = copy.deepcopy(PLAN)
         bad["scenes"][1]["narration"] = "입술 각질 개선, 제가 써봤는데 최고예요"
