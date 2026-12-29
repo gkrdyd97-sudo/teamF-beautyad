@@ -8,6 +8,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      TEAMF_KOREAN_FONT: /usr/share/fonts/truetype/nanum/NanumGothicBold.ttf
     services:
       postgres:
         image: postgres:16
@@ -24,7 +26,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.15"
-      - run: uv sync --locked --group postgres --group ui
-      - run: uv run --locked --group postgres --group ui python -m unittest discover -v
+      - name: Install Korean font for local video tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-nanum
+          test -f "$TEAMF_KOREAN_FONT"
+      - run: uv sync --locked --group postgres --group ui --group video
+      - run: uv run --locked --group postgres --group ui --group video python -m unittest discover -v
         env:
           TEST_POSTGRES_DSN: postgresql://beauty_c_test:local_test_only@127.0.0.1:5432/beauty_c_test
