@@ -27,8 +27,8 @@ A/B 서비스·공통 Schema·기존 Mock은 수정하지 않는다. 같은 Work
    재생은 비용 확인, HITL4 승인, 게시 허가를 의미하지 않는다. 승인 우회 API도 추가하지 않았다.
 5. 그러므로 이 진입점만으로 실제 Drive/Sheets/Slack까지 자동 완료되는 것은 아니다.
    작업별 비용 확인 증거와 안전한 확인 후 재개 계약은 B/C 합의 및 후속 구현이 필요하다.
-6. 기본은 **영상+자막만**, voice=None/music=False다. `LIVE_AUDIO=enabled`면 내레이션(Hana)·배경음악을 만들고,
-   그 비용(`AUDIO_CREDITS`=6)을 HITL3 예상 크레딧과 한도에 넣어 대본 승인 때 함께 승인한다(20초 기준 56).
+6. 기본은 **영상+자막만**. `LIVE_AUDIO=enabled`면 내레이션(Hana, Seed Audio 1.5), `LIVE_MUSIC=enabled`면 배경음악.
+   제작 조건과 비용 내역이 대본(마지막 컷 설명)에 들어가 HITL3에서 함께 승인되며, 승인 조건과 다르면 생성 전에 멈춘다(20초 내레이션만: 예상 52, 팀 합의 전체 한도 55).
    이하 원래 설명: B의 기본 내레이션·음악 기능을 삭제한 것이 아니다.
    부가 생성 비용을 대본 승인에 결합하는 계약 전에는 자동 호출하지 않는다.
 
@@ -128,3 +128,26 @@ tests/test_c_live.py는 티켓 재전송/내용 충돌/권한/긴 호출/네 gat
 - B: 후처리/음성/비용 기준점의 재시작 복원 또는 안전한 수동 처리.
 - C: 실제 Drive/Sheets/Slack 권한 시험·보상 증빙, 실제 n8n 스케줄. 현 n8n 템플릿은 Mock 전용이다.
 - 공동: 기본 API 계약을 바꾸지 않았지만 티켓 API와 영상 시험의 음성/음악 비활성 설정은 팀 공유 필요.
+
+## 비용 확인 후 HITL4 이동 (B 제안, C 합의 필요)
+
+`MANUAL_REQUIRED(credit_usage_unverified/missing_credit_usage)`에서 멈춘 완료 영상을 **다시 만들지 않고** HITL4로 옮긴다.
+`/reconcile`은 바꾸지 않았다. 승인·게시를 대신하지 않으며 HITL4 영상 승인은 그대로 사람이 한다.
+
+- `POST /jobs/{id}/cost-confirmation` (approver 토큰만, 비동기 티켓):
+  `{request_id, operation_id, video_sha256, used_credits_exact, evidence}`
+- 서버 확인: 비용 대기 상태, 같은 작업 ID·영상 버전, 승인 대상 영상 hash와 디스크 MP4 hash(cost-pending 검증 재사용).
+- 기록: operations `<operation_id>:cost`(kind=cost)에 한 번만. 확인자·시각·정확한 소수 값·저장 정수(올림)·측정값·한도·근거.
+  같은 요청 재전송은 같은 결과, 다른 내용·다른 hash·다른 작업 ID는 409.
+- 한도 초과: `OVER_LIMIT` 기록 후 `MANUAL_REQUIRED(credit_over_limit)`, 게시 차단.
+- 통과: `video_result.used_credits`를 확인값으로, `credit_usage_basis=reviewer_confirmed`, 기존 간선 poll_video → hitl4로 이동.
+  기록 후 상태 이동 전에 끊기면 같은 요청을 다시 보내 이동만 마저 한다.
+- `usage_basis="unverified"` 고정은 그대로다. 실행 시작부터 provider_verified로 통과시키지 않는다.
+
+PowerShell 예시(토큰 값은 화면·로그에 남기지 않는다):
+
+```powershell
+$h=@{Authorization="Bearer $env:LOCAL_APPROVER_TOKEN"}
+$b=@{request_id="cost-<job>";operation_id="<job>:video:1";video_sha256="<qa의 sha>";used_credits_exact=51.6;evidence="거래 내역: Kling … + Seed Audio …"}|ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8020/jobs/<job>/cost-confirmation -Headers $h -Body $b -ContentType "application/json; charset=utf-8"
+```

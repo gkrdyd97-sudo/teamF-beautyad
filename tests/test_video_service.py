@@ -84,6 +84,24 @@ class VideoServiceTest(unittest.TestCase):
         mcp = HiggsfieldMcp(client, token="test-token")
         return HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice=None, split_at=None, check_start_image=False), server
 
+    def test_unapproved_production_stops_before_any_spend(self):
+        from app.video.production import Production
+        server = FakeServer(tool_reply({"results": [{"id": "job-hf-1"}]}))
+        mcp = HiggsfieldMcp(httpx.Client(transport=httpx.MockTransport(server)), token="test-token")
+        svc = HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice="voice-1", music=False,
+                              split_at=None, check_start_image=False, approved_production=True)
+        result = svc.submit_video(make_request())   # 대본에 제작 조건 태그 없음
+        self.assertEqual((result.status, result.error_code), ("FAILED", "PRODUCTION_NOT_APPROVED"))
+        self.assertEqual(server.calls, [])
+        approved = make_request()
+        script = approved.approved_script.script
+        other = Production("voice-2", svc.voice_engine, False, False).tag()   # 승인한 음성과 다름
+        script.scenes[-1].description += f" {other}"
+        svc2 = HiggsfieldVideo(mcp, download_dir=self.tmp.name, captions=False, voice="voice-1", music=False,
+                               split_at=None, check_start_image=False, approved_production=True)
+        self.assertEqual(svc2.submit_video(approved).error_code, "PRODUCTION_NOT_APPROVED")
+        self.assertEqual(server.calls, [])
+
     def test_submit_calls_generate_video_with_approved_prompt(self):
         svc, server = self.svc(tool_reply({"results": [{"id": "job-hf-1"}]}))
         result = svc.submit_video(make_request())

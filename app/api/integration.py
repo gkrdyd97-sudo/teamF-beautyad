@@ -14,6 +14,9 @@ from app.integrations.disabled import DisabledPublication
 from app.orchestration.integration import assemble
 
 
+TOTAL_CREDIT_LIMIT = 55  # 팀 합의: 한 작업 전체(영상+내레이션) 승인 한도
+
+
 def preflight():
     """Configuration checks only, not evidence of provider access or usage rights."""
     errors = []
@@ -32,8 +35,9 @@ def preflight():
         errors.append("LOCAL_APPROVER_ID 필요")
     if not os.environ.get("HIGGSFIELD_MCP_TOKEN") and importlib.util.find_spec("keyring") is None:
         errors.append("HIGGSFIELD_MCP_TOKEN 또는 keyring OAuth 준비 필요")
-    if os.environ.get("LIVE_AUDIO", "disabled") not in ("disabled", "enabled"):
-        errors.append("LIVE_AUDIO는 disabled/enabled만 허용")
+    for name in ("LIVE_AUDIO", "LIVE_MUSIC"):
+        if os.environ.get(name, "disabled") not in ("disabled", "enabled"):
+            errors.append(name + "는 disabled/enabled만 허용")
     if os.environ.get("LIVE_PUBLICATION", "disabled") not in ("disabled", "enabled"):
         errors.append("LIVE_PUBLICATION은 disabled/enabled만 허용")
     if os.environ.get("LIVE_PUBLICATION") == "enabled":
@@ -72,6 +76,7 @@ def preflight():
     return {"ready": not errors, "errors": errors, "network_calls": 0,
             "mode": "integration", "publication_enabled": os.environ.get("LIVE_PUBLICATION") == "enabled",
             "credit_usage_basis": "unverified", "audio_generation": os.environ.get("LIVE_AUDIO") == "enabled",
+            "music_generation": os.environ.get("LIVE_MUSIC") == "enabled",
             "note": "설정 점검만 수행. 실제 권한·비용·결과 검증을 대신하지 않습니다."}
 
 
@@ -80,10 +85,11 @@ def build_workflow():
     if not report["ready"]:
         raise RuntimeError("통합 설정 점검 실패: " + "; ".join(report["errors"]))
     from app.collection.service import BeautyCollection
-    from app.creative.service import AUDIO_CREDITS, BeautyCreative
+    from app.creative.service import BeautyCreative
     from app.integrations.service import ExternalPublication
     from app.video.oauth import access_token
-    from app.video.narration import DEFAULT_VOICE
+    from app.video.narration import DEFAULT_ENGINE, DEFAULT_VOICE
+    from app.video.production import Production
     from app.video.service import HiggsfieldMcp, HiggsfieldVideo
     from app.video.teamf import WithModel
 
@@ -94,13 +100,16 @@ def build_workflow():
         directory.mkdir(parents=True, exist_ok=True)
     publication = ExternalPublication.from_env() if report["publication_enabled"] else DisabledPublication()
     mcp = HiggsfieldMcp() if os.environ.get("HIGGSFIELD_MCP_TOKEN") else HiggsfieldMcp(token_provider=access_token)
-    # LIVE_AUDIO=enabled: 내레이션(Hana)·배경음악을 만든다. 그 비용(AUDIO_CREDITS)을 HITL 3 예상 크레딧과 한도에
-    # 함께 넣어, 사람이 대본 승인 때 음성 비용까지 승인한다. 기본은 꺼짐(영상+자막만).
-    audio = os.environ.get("LIVE_AUDIO") == "enabled"
-    creative = BeautyCreative(audio_credits=AUDIO_CREDITS, credit_limit=50 + AUDIO_CREDITS) if audio else BeautyCreative()
+    # LIVE_AUDIO=enabled: 내레이션(Hana, Seed Audio 1.5). 배경음악은 LIVE_MUSIC=enabled일 때만(기본 없음).
+    # 제작 조건과 그 비용을 대본에 넣어 HITL 3에서 함께 승인하고, 영상 서비스는 승인한 조건과 같을 때만 제출한다.
+    production = Production(voice=DEFAULT_VOICE if os.environ.get("LIVE_AUDIO") == "enabled" else None,
+                            engine=DEFAULT_ENGINE, music=os.environ.get("LIVE_MUSIC") == "enabled", captions=True)
+    # 팀 합의(12/29): 영상·내레이션 등 한 작업의 전체 비용 한도 55크레딧. 예상(20초·5컷 내레이션 52)은 대본에 그대로 표시.
+    creative = BeautyCreative(production=production, credit_limit=TOTAL_CREDIT_LIMIT)
     video = HiggsfieldVideo(mcp, download_dir=root, split_at=10, chain=True,
                             poll_wait=720, chain_wait=900, measure_credits=True,
-                            voice=DEFAULT_VOICE if audio else None, music=audio, captions=True)
+                            voice=production.voice, voice_engine=production.engine, music=production.music,
+                            captions=production.captions, approved_production=True)
     try:
         flow = assemble(collection=WithModel(BeautyCollection()), creative=creative, video=video,
                         publication=publication, authorization="approved-test-only",

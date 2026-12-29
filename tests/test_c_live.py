@@ -207,6 +207,100 @@ class BackgroundApiTest(unittest.TestCase):
                     flow.close()
 
 
+    def cost_flow(self, tmp, used=1):
+        path=Path(tmp)/"synthetic.mp4"
+        content=b"\x00\x00\x00\x18ftypisom"+b"synthetic-test-only"
+        path.write_bytes(content)
+        calls=[]
+        class Video:
+            def submit_video(self, req):
+                calls.append(req.operation_id)
+                return VideoResult(operation_id=req.operation_id,video_version=req.video_version,
+                                   provider_task_id="fake-task",status="COMPLETED",artifact_ref=str(path),
+                                   video_sha256=hashlib.sha256(content).hexdigest(),used_credits=used)
+            def get_video_status(self,*args):
+                raise AssertionError("already complete: no extra query or submit")
+        flow=Workflow(mode="integration",poll_interval=1,usage_basis="unverified",video=Video())
+        return flow, calls, hashlib.sha256(content).hexdigest()
+
+    def test_reviewer_cost_confirmation_moves_same_video_to_hitl4_then_publish(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,{"VIDEO_ARTIFACT_ROOT":tmp}):
+            flow, calls, sha=self.cost_flow(tmp)
+            try:
+                with TestClient(create_app(flow,background=True)) as client:
+                    previous, self.client = self.client, client
+                    try:
+                        state=self.result(client.post("/jobs",json={"request_id":"cost-1","source":"oliveyoung",
+                            "source_url":"https://example.com","mode":"integration"},headers=self.trigger).json())
+                        for _ in range(3):
+                            state=self.result(client.post(f"/jobs/{state['job_id']}/review",
+                                json=request(state).model_dump(mode="json"),headers=self.approver).json())
+                        job_id=state["job_id"]
+                        op=state["payload"]["video_result"]["operation_id"]
+                        self.assertEqual(state["payload"]["error"],"credit_usage_unverified")
+                        endpoint=f"/jobs/{job_id}/cost-confirmation"
+                        body={"request_id":"cost-ok","operation_id":op,"video_sha256":sha,
+                              "used_credits_exact":1.6,"evidence":"Higgsfield 거래 내역 합계(테스트 값)"}
+                        self.assertEqual(client.post(endpoint,json=body,headers=self.trigger).status_code,403)
+                        bad=client.post(endpoint,json={**body,"request_id":"cost-bad-hash","video_sha256":"0"*64},
+                                        headers=self.approver).json()
+                        self.assertEqual(self.task_error(client,bad),409)
+                        bad=client.post(endpoint,json={**body,"request_id":"cost-bad-op","operation_id":op+"x"},
+                                        headers=self.approver).json()
+                        self.assertEqual(self.task_error(client,bad),409)
+                        ticket=client.post(endpoint,json=body,headers=self.approver).json()
+                        state=self.result(ticket)
+                        self.assertEqual((state["status"],state["review"]["stage"]),("WAITING_VIDEO_APPROVAL","video"))
+                        self.assertEqual(state["payload"]["video_result"]["used_credits"],2)   # 1.6 → 2, Mock 대본 한도 2 이내
+                        self.assertEqual(state["payload"]["credit_usage_basis"],"reviewer_confirmed")
+                        self.assertEqual(client.post(endpoint,json=body,headers=self.approver).json()["task_id"],
+                                         ticket["task_id"])   # 같은 요청 재전송은 같은 티켓
+                        again=client.post(endpoint,json={**body,"request_id":"cost-2","used_credits_exact":1.2},
+                                          headers=self.approver).json()
+                        self.assertEqual(self.task_error(client,again),409)   # 다른 내용의 두 번째 확인 거절
+                        cost=[o for o in flow.store.operations(job_id) if o["kind"]=="cost"]
+                        self.assertEqual(len(cost),1)
+                        self.assertEqual(cost[0]["status"],"CONFIRMED")
+                        self.assertEqual(calls,[op])   # 영상은 한 번만 제출
+                        state=self.result(client.post(f"/jobs/{job_id}/review",
+                            json=request(state).model_dump(mode="json"),headers=self.approver).json())
+                        self.assertEqual(state["status"],"SUCCEEDED")
+                        self.assertEqual(state["payload"]["final_result"]["used_credits"],2)
+                        self.assertEqual(calls,[op])
+                    finally:
+                        self.client=previous
+            finally:
+                flow.close()
+
+    def test_cost_over_limit_blocks_publication(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,{"VIDEO_ARTIFACT_ROOT":tmp}):
+            flow, calls, sha=self.cost_flow(tmp)
+            try:
+                state=flow.start("cost-over","oliveyoung","https://example.com")
+                for _ in range(3):
+                    state=flow.review(state["job_id"],request(state),"tester")
+                op=state["payload"]["video_result"]["operation_id"]
+                state=flow.confirm_cost(state["job_id"],"tester","over",op,sha,9999,"거래 내역")
+                self.assertEqual((state["status"],state["payload"]["error"],state["review"]),
+                                 ("MANUAL_REQUIRED","credit_over_limit",None))
+                self.assertEqual([o["status"] for o in flow.store.operations(state["job_id"]) if o["kind"]=="cost"],
+                                 ["OVER_LIMIT"])
+                with self.assertRaises(ValueError):
+                    flow.confirm_cost(state["job_id"],"tester","over-2",op,sha,1,"다시")
+                self.assertEqual(len(calls),1)
+            finally:
+                flow.close()
+
+    def task_error(self, client, ticket):
+        if "task_id" not in ticket:
+            return 409
+        for _ in range(200):
+            body=client.get("/tasks/"+ticket["task_id"],headers=self.approver).json()
+            if body["status"]!="RUNNING":
+                return body.get("error",{}).get("status_code") if body["status"]=="ERROR" else body["status"]
+            time.sleep(.01)
+
+
 class LiveWiringTest(unittest.TestCase):
     def test_preflight_never_connects_and_does_not_leak_secrets(self):
         with patch.dict(os.environ,{"OPENAI_API_KEY":"never-print-this"},clear=True), \
@@ -248,8 +342,8 @@ class LiveWiringTest(unittest.TestCase):
             creative.return_value.generate_script.assert_not_called()
 
     def test_live_audio_adds_voice_and_its_cost_to_script_approval(self):
-        from app.creative.service import AUDIO_CREDITS
-        from app.video.narration import DEFAULT_VOICE
+        from app.video.narration import DEFAULT_ENGINE, DEFAULT_VOICE
+        from app.video.production import Production
         with TemporaryDirectory() as tmp, patch.dict(os.environ,{
                 "LIVE_WORKFLOW_DB":str(Path(tmp)/"w.db"),"LIVE_CHECKPOINT_DB":str(Path(tmp)/"c.db"),
                 "VIDEO_ARTIFACT_ROOT":str(Path(tmp)/"video"),"HIGGSFIELD_MCP_TOKEN":"test-token","LIVE_AUDIO":"enabled"}), \
@@ -261,9 +355,11 @@ class LiveWiringTest(unittest.TestCase):
              patch("app.video.teamf.WithModel"), \
              patch("app.api.integration.assemble"):
             build_workflow()
-            self.assertEqual(video.call_args.kwargs["voice"],DEFAULT_VOICE)
-            self.assertTrue(video.call_args.kwargs["music"])
-            self.assertEqual(creative.call_args.kwargs,{"audio_credits":AUDIO_CREDITS,"credit_limit":50+AUDIO_CREDITS})
+            kw=video.call_args.kwargs
+            self.assertEqual((kw["voice"],kw["voice_engine"],kw["music"],kw["captions"],kw["approved_production"]),
+                             (DEFAULT_VOICE,DEFAULT_ENGINE,False,True,True))   # 내레이션만, 배경음악 없음
+            expected=Production(DEFAULT_VOICE,DEFAULT_ENGINE,False,True)
+            self.assertEqual(creative.call_args.kwargs,{"production":expected,"credit_limit":55})   # 팀 합의 전체 한도. 예상은 50 + 0.32×5 = 51.6 → 52
             video.return_value.submit_video.assert_not_called()
 
     def test_cost_pending_preview_is_not_an_approval_and_detects_tampering(self):
