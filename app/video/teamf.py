@@ -47,7 +47,10 @@ class TeamFWorkflow(Workflow):
         super().__init__(db_path, checkpoint_path, collection=WithModel(collection),
             creative=creative or BeautyCreative(),
             video=video or HiggsfieldVideo(HiggsfieldMcp(token_provider=access_token),
-                                          split_at=10, chain=True, poll_wait=720))
+                                          split_at=10, chain=True, poll_wait=720,
+                                          measure_credits=True),
+            # 그래프 제한 시간은 HITL 3 승인부터 잰다. 10초+10초는 제출 안에서 앞부분(5~6분)을 기다리므로 30분.
+            poll_deadline=1800)
 
     def snapshot(self, job_id, *, ignore_pending=False):
         state = super().snapshot(job_id, ignore_pending=ignore_pending)

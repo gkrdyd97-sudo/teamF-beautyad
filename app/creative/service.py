@@ -31,7 +31,7 @@ LOOK = ("Photorealistic K-beauty commercial, natural skin texture with visible p
 
 # 화장품 광고에서 쓰면 안 되는 표현(의약품 오인, 효과 보장, 경험담, 비교). 대본·자막·훅에 적용.
 BANNED_PHRASES = (
-    "치료", "재생", "개선", "완치", "처방", "의약", "약효", "염증", "여드름", "아토피", "피부염",
+    "치료", "재생", "완치", "처방", "의약", "약효", "염증", "여드름", "아토피", "피부염",
     "100%", "완벽", "영구", "부작용 없", "즉시 효과", "기적", "최고", "1위",
     "제가 써", "써봤", "사용해 봤", "사용해봤", "직접 써", "사용 전후", "before", "after",
     # 피부 구조 변화·시술 대체로 읽히는 표현(의약품 오인, 기능성 범위 초과)
@@ -40,6 +40,16 @@ BANNED_PHRASES = (
 )
 # 기능성 인증 근거가 승인 특징에 있을 때만 허용되는 표현.
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
+# '개선'은 식약처 기능성 화장품(주름 개선 등)이면 쓸 수 있다. 승인 특징에 '기능성'과 함께 있을 때만 허용한다.
+IMPROVE, FUNCTIONAL = "개선", "기능성"
+
+
+def ad_safe(claim: str) -> bool:
+    """승인 특징 문장을 광고 문구 재료로 넘겨도 되는지. 수집 원문을 그대로 옮긴 특징에는 금지 표현이 있을 수 있다."""
+    lowered = claim.lower()
+    if any(p.lower() in lowered for p in BANNED_PHRASES):
+        return False
+    return IMPROVE not in claim or FUNCTIONAL in claim
 
 # 첫 컷이 정지 사진처럼 나오지 않게 항상 붙인다.
 HOOK_MOTION = "She is already moving from the very first frame; no static pose or frozen still."
@@ -245,6 +255,8 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     for word in CERTIFIED_ONLY:
         if word in korean and word not in claims:
             errors.append(f"인증 근거 없는 표현: {word}")
+    if IMPROVE in korean and not any(IMPROVE in f.claim and FUNCTIONAL in f.claim for f in verified):
+        errors.append(f"인증 근거 없는 표현: {IMPROVE}")
     for i, s in enumerate(scenes, 1):
         prompt = str(s.get("video_prompt", "")).strip()
         if not prompt:
@@ -301,6 +313,11 @@ class BeautyCreative:
                         verified_images: list[VerifiedImage], version: int, feedback: str = "",
                         previous: AdScript | None = None) -> AdScript:
         verified = [f for f in verified if f.product_id == product.product_id]
+        # 금지·인증 필요 표현이 든 특징은 대본 재료에서 뺀다. 넘기면 LLM이 그대로 옮겨 써서 대본 검사에 계속 걸린다.
+        held = [f.feature_id for f in verified if not ad_safe(f.claim)]
+        if held and len(held) == len(verified):
+            raise ValueError(f"광고 문구로 쓸 수 있는 승인 특징 없음(금지·인증 필요 표현만 있음: {', '.join(held)})")
+        verified = [f for f in verified if f.feature_id not in held]
         approved = [i for i in verified_images if i.product_id == product.product_id]
         images = [i for i in approved if not i.image_id.startswith(("comparison:", "packshot:", "element:"))]
         element = next((i for i in approved if i.image_id.startswith("element:")), None)
@@ -369,6 +386,9 @@ class BeautyCreative:
             last["description"] = f"{last['description'].strip()} ({NO_PACKSHOT})"
         if not element:
             last["description"] = f"{last['description'].strip()} ({NO_ELEMENT})"
+        if held:
+            last["description"] = (f"{last['description'].strip()} "
+                                   f"(광고 문구에서 뺀 승인 특징: {', '.join(held)} · 금지·인증 필요 표현)")
         # 제형·부위는 상품명·특징 단어로 추정한 값이라 HITL 3에서 사람이 확인하도록 남긴다.
         last["description"] = f"{last['description'].strip()} ({form.summary})"
         return AdScript(

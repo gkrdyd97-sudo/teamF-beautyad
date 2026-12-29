@@ -31,7 +31,7 @@ Mock(`mock.py`)과 공통 계약은 바꾸지 않았다.
 | 진행 중·한도 내 → 대기 후 재조회 | C | `PROCESSING`, 조회 횟수 한도는 C 그래프 |
 | 결과 불명확 → MANUAL_REQUIRED | B → C | `UNKNOWN` + `error_code` (`SUBMISSION_UNKNOWN`, `STATUS_UNAVAILABLE` 등) |
 | 확정 실패 → 실패 원인·사용 비용 기록 → FAILED | B → C | `FAILED` + `error_code`. 환급을 가정하지 않으므로 `used_credits`는 `None`(모름) |
-| 완료 → 임시 영상·크레딧 기록 | B → C | `COMPLETED` + `artifact_ref`·`video_sha256`·`used_credits`(예상값) |
+| 완료 → 임시 영상·크레딧 기록 | B → C | `COMPLETED` + `artifact_ref`·`video_sha256`·`used_credits`(예상값, `measure_credits=True`면 거래 내역 실제값) |
 | HITL 4 수정 → 기존 비용 기록 → 3단계 → HITL 3 재승인 | C → B | 새 `version`으로 `generate_script`, 새 `video_version`으로 `submit_video` |
 | HITL 4 거절 → 임시 결과 정리·비용 기록 | C → B | `discard_artifact(artifact_ref)`: B 임시 폴더 안 파일만 삭제. 비용 기록은 유지 |
 
@@ -252,8 +252,9 @@ HITL 4 메시지에 이 파일 내용을 붙이려면 C 쪽 연결이 필요하�
 
 ## 임시값과 미해결 사항 (팀 합의 필요)
 - **운영 인증**은 실행 계정별로 설정한다. 로컬 Windows 자격 증명은 학용님 서버나 Docker에 복사되지 않는다.
-- **크레딧**: 응답에서 사용 크레딧을 확인하지 못했다. `used_credits`는 예상 크레딧이다. Kling 4.0 20초 약 50크레딧(초당 2.5, 생성 화면 확인값), 한도 50.
-  예상 크레딧과 한도는 영상만 계산한 값이다. 음성(Hana)·배경음악 약 4크레딧은 별도로 들어 20초 영상 실제 비용은 약 54크레딧이다.
+- **크레딧**: 생성 응답에는 사용 크레딧이 없다. 기본 `used_credits`는 예상 크레딧이다. Kling 4.0 20초 약 50크레딧(초당 2.5, 생성 화면 확인값), 한도 50.
+  예상 크레딧과 한도는 영상만 계산한 값이다. 음성(Hana, Seed Audio 1.5)은 한 줄에 0.32크레딧(12/29 거래 내역 확인, 견적 도구 0.16과 다름),
+  배경음악 약 3크레딧이 별도로 들어 20초 영상 실제 비용은 약 55크레딧이다.
 - **첫 장면 이미지**: 계약상 승인된 상품 이미지여야 한다(`VideoRequest` 검증).
   사람 모델 얼굴 이미지를 쓰려면 계약 변경 또는 HITL 2 이미지 목록에 넣는 방식을 합의해야 한다.
 - **MCP 응답 형식**: `results[0].id`, `job.status`, `results.rawUrl`은 이전 n8n 연동에서 쓰던 형식이다.
@@ -292,8 +293,8 @@ workflow = Workflow(creative=BeautyCreative(), video=HiggsfieldVideo(mcp))  # �
 실제 실행 전 승인된 이미지와 비용 한도, 운영 DB와 작업 장부를 설정한다.
 현재 그래프는 대기 없이 최대 3회 조회하므로 C 담당자가 실제 조회 간격과 종료 시각을 설정해야 한다.
 생성 요청이 불명확하면 기존 작업을 확인하고 자동 재제출하지 않는다. 그래프의 작업 장부가 재시작 이후 중복을 차단해야 한다.
-현재 used_credits는 추정치이므로 실제 청구로 기록하지 않는다. 실제 비용을 확인하지 못하면 별도 표시하거나
-수동 확인으로 넘기도록 C와 합의한다. 영상 완료 여부는 모의 테스트와 별도로 검증한다.
+기본 used_credits는 추정치이므로 실제 청구로 기록하지 않는다. 실제값은 아래 "실제 사용 크레딧" 방식으로 잰다.
+영상 완료 여부는 모의 테스트와 별도로 검증한다.
 
 ### 모의 테스트
 ```bash
@@ -321,8 +322,33 @@ uv run --locked python -m unittest discover -v
 
 두 부분을 같은 시작 사진에서 만들면 10초 지점에서 자세·손·표정이 처음 사진으로 튀고, 클로즈업 컷이 가슴 위 구도에서 시작한다.
 
-- 이어 받기(`HiggsfieldVideo(chain=True)`, 기본): 제출 때 앞부분(0~10초)만 보낸다. 상태 조회에서 앞부분이 끝나면 마지막 프레임을 뽑아 Higgsfield에 올리고(`media_upload` → PUT → `media_confirm`, 비용 없음) 그 프레임을 시작 이미지로 뒷부분을 한 번 보낸다. 작업 ID는 `id1` → `id1+id2`로 바뀌고 그래프가 저장한다.
-- 재전송 금지: 뒷부분 제출 응답이 불확실하면 `SPLIT_SUBMIT_PARTIAL`(UNKNOWN)로 멈추고 다시 보내지 않는다. 프레임 추출·업로드 실패(`CHAIN_FRAME_FAILED`)는 뒷부분 비용 전이라 다시 조회하면 재시도한다. 서버가 받기 전에 거절하면 `SPLIT_SECOND_REJECTED`.
+- 이어 받기(`HiggsfieldVideo(chain=True)`, 기본): **제출(`submit_video`) 안에서 끝낸다.** 앞부분(0~10초)을 보내고 끝날 때까지 조회만 하며 기다린다(최대 `chain_wait`, 기본 900초). 끝나면 마지막 프레임을 뽑아 Higgsfield에 올리고(`media_upload` → PUT → `media_confirm`, 비용 없음) 그 프레임을 시작 이미지로 뒷부분을 한 번 보낸다. 제출 결과의 작업 ID가 처음부터 `id1+id2`다.
+- C 그래프와 맞춤(12/29, PR #2 머지 후): 처음에는 상태 조회 중에 뒷부분을 보내 ① 조회가 쓰기를 하고 ② 작업 ID가 `id1`→`id1+id2`로 바뀌어 그래프가 `MANUAL_REQUIRED`로 멈췄다. 제출 안으로 옮겨 상태 조회는 조회만 하고 ID도 바뀌지 않는다. 제출이 끝나면 기억할 이어 받기 상태가 없어 재시작에도 안전하다(제출 도중 죽으면 그래프가 `video_request_outcome_unknown`으로 멈추고 다시 보내지 않는다).
+- 실패 처리: 앞부분 확정 실패는 `FAILED`(뒷부분 안 보냄). 앞부분이 대기 시간 안에 안 끝나면 `CHAIN_FIRST_TIMEOUT`(UNKNOWN, 작업 ID `id1`). 프레임 추출·업로드는 뒷부분 비용 전이라 한 번 더 시도하고, 그래도 실패하면 `CHAIN_FRAME_FAILED`. 뒷부분 제출 응답이 불확실하면 `SPLIT_SUBMIT_PARTIAL`, 서버가 받기 전 거절이면 `SPLIT_SECOND_REJECTED`. 어느 경우도 다시 보내지 않는다.
 - 디졸브: 이어 붙일 때 연결 지점에 0.3초 디졸브(`quality.SEAM_FADE`). 앞부분 끝 프레임을 0.3초 늘려 겹치므로 전체 길이는 20초 그대로.
-- 대가: 앞부분이 끝나야 뒷부분을 보내므로 생성 시간이 약 2배(약 10~12분). 실연동은 `poll_wait`를 그만큼 준다. 크레딧은 같다.
-- 한계: 이어 받기 상태는 프로세스 메모리에 있다(합성·음성 정보와 같음). 앞부분 대기 중 프로세스가 재시작되면 뒷부분을 보내지 못하고 10초 영상만 완료로 넘어간다(HITL 4에서 길이로 드러남). 실연동 중에는 프로세스를 끄지 않는다. 실제 영상에서 연결이 자연스러운지는 생성 시험에서 확인한다.
+- 대가: 앞부분이 끝나야 뒷부분을 보내므로 생성 시간이 약 2배(약 10~12분). 제출 단계가 5~6분 걸린다. 그래프 제한 시간(`poll_deadline`)은 HITL 3 승인부터 재므로 `TeamFWorkflow`는 1800초로 준다. 크레딧은 같다.
+- 실제 영상에서 연결이 자연스러운지는 생성 시험에서 확인한다.
+
+## 내레이션 합성 멈춤 수정 (12/29)
+- 증상: Windows ffmpeg 7.1(imageio-ffmpeg 0.6.0)에서 음성 입히기(`narration.mix`)가 끝나지 않고 300초 시간 초과. 끝없는 음성(`apad`)에 `-shortest`를 쓴 명령이 화면 복사 스트림이 끝나도 멈추지 않았다(이 PC에서 명령만 따로 돌려도 재현, Linux CI는 통과).
+- 수정: `-shortest` 대신 영상 길이로 직접 자른다(`-t`). 길이를 안 주면 영상에서 읽는다. 같은 명령이 0.3초에 끝난다.
+
+## 실제 사용 크레딧 (12/29)
+- C 그래프는 integration 모드에서 `usage_basis`가 `provider_verified`가 아니면 HITL 4 전에 `credit_usage_unverified`로 멈춘다.
+- `HiggsfieldVideo(measure_credits=True)`(Team F 설정은 켜져 있음): 첫 지출(음성) 직전에 Higgsfield 거래 내역(`transactions`)의 가장 최근 시각을 기준점으로 잡고, 완료 때 그 뒤 거래를 합한다.
+  - `used_credits` = 기준점 뒤 Kling 영상 지출 합(올림). 음성·음악 지출은 `other`로 따로 적는다.
+  - 항목별 내역(모델 이름·크레딧·시각)은 품질 보고서(`*.qa.json`)의 `credits`에 남는다.
+  - 거래 내역을 못 읽거나 영상 지출이 안 보이면 추정치 대신 `None`을 넘긴다(그래프가 수동 확인).
+- 조건: 거래 내역에 작업 ID가 없어 시각으로 묶는다. 실행 중 같은 Higgsfield 계정에서 다른 생성을 하지 않는다.
+- 실행 진입점에서 이 값을 근거로 `usage_basis="provider_verified"`를 넘긴다(C와 확인 필요). C 코드는 바꾸지 않는다.
+
+## 금지 표현이 든 승인 특징 (12/29)
+- 수집 특징은 상세 페이지 원문을 옮기므로 금지 표현(치료·재생·100% 등)이 있을 수 있다. 이런 특징을 대본 LLM에 넘기면 그대로 옮겨 써서 대본 검사에 두 번 다 걸렸다.
+- 이제 그런 특징은 대본 재료에서 빼고, 마지막 컷 설명에 "광고 문구에서 뺀 승인 특징: F…"로 남겨 HITL 3에서 보이게 한다. 모두 빠지면 LLM 호출 전에 멈춘다.
+- "개선"은 기능성 화장품 표현(주름 개선 등)이라 승인 특징에 "기능성"과 함께 있을 때만 허용한다. 미백·주름·자외선 규칙과 같은 방식이다.
+
+## 실행 진입점에 넘길 B 쪽 설정
+- `TeamFWorkflow(db_path, checkpoint_path, collection=…)`: 대본 `BeautyCreative()`(OPENAI_API_KEY 필요), 영상 `HiggsfieldVideo(HiggsfieldMcp(token_provider=access_token), split_at=10, chain=True, poll_wait=720, measure_credits=True)`, `poll_deadline=1800`을 기본으로 쓴다.
+- Higgsfield 로그인: 실행 PC 키링(`app.video.oauth`, `uv run --with keyring`).
+- 고정 모델 사진: 환경변수 `TEAMF_MODEL_URL` 또는 `output/teamf-model.url`(git 제외). 등록 사진은 원본과 픽셀 대조를 통과해야 한다.
+- 실행 중 같은 Higgsfield 계정에서 다른 생성 금지(크레딧 측정 조건). 한 편 약 55크레딧, 10초+10초 생성 약 10~12분.
