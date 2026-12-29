@@ -36,10 +36,13 @@ def waiting(state):
 def route_action(s): return s["decision"]["request"]["action"]
 def finished(s): return s["status"] in {"FAILED","MANUAL_REQUIRED","NO_NEW_PRODUCTS","REJECTED","COMPENSATED","SUCCEEDED"}
 
+def storage_plan_for(publication):
+    return (publication.storage_plan() if hasattr(publication,"storage_plan") else
+            {"drive":"configured-test-folder","sheets":"configured-test-sheet","slack":"configured-test-channel"})
+
 def build_graph(store, collection, creative, video, publication, checkpointer, *, mode="mock",
                 poll_interval=0, poll_deadline=600, usage_basis="mock"):
-    storage_plan=(publication.storage_plan() if hasattr(publication,"storage_plan") else
-                  {"drive":"configured-test-folder","sheets":"configured-test-sheet","slack":"configured-test-channel"})
+    storage_plan=storage_plan_for(publication)
     verified_status="VERIFIED_MOCK" if mode=="mock" else "VERIFIED_EXTERNAL"
     def event(s, action, outcome, details=None):
         store.audit(s["job_id"],action,outcome,details or {})

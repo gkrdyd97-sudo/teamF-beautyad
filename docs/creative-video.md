@@ -357,3 +357,11 @@ uv run --locked python -m unittest discover -v
 - `BeautyCreative(audio_credits=...)`: 음성·배경음악 비용을 HITL 3 예상 크레딧에 더한다. `AUDIO_CREDITS`=6(음성 0.32×5줄 ≈ 1.6 + 음악 ≈ 3.06, 여유 포함).
 - C 실제 연동(`app/api/integration.py`)은 `LIVE_AUDIO=enabled`일 때만 음성·음악을 켜고, 예상 56 / 한도 56으로 대본을 만든다. 기본은 꺼짐.
 - 실측 `used_credits`는 이제 영상+음성·음악 합계(올림)다. 승인한 예상과 같은 범위로 비교한다. 항목별 값은 품질 보고서 `credits`(video, other).
+
+## 제작 조건 승인 (내레이션 필수, 배경음악 제외)
+- `app/video/production.py`의 `Production(voice, engine, music, captions)`이 제작 조건과 예상 크레딧을 만든다. 공통 스키마 변경 없음.
+- `BeautyCreative(production=...)`: 마지막 컷 설명에 `[production:…]` 태그와 사람이 읽는 설명(음성·엔진·음악·자막, 영상/내레이션 예상 크레딧, 근거와 불확실성)을 넣는다. 대본 hash에 포함되므로 HITL 3 승인 대상이다. 화면 자막(`| 자막:` 뒤)에는 들어가지 않는다.
+- `HiggsfieldVideo(approved_production=True)`: 승인 대본의 태그가 서비스 설정과 다르거나 없으면 음성·영상 요청 전에 `PRODUCTION_NOT_APPROVED`로 멈춘다. 조건을 바꾸려면 HITL 3 재승인.
+- C 실제 연동: `LIVE_AUDIO=enabled`면 내레이션만, `LIVE_MUSIC=enabled`일 때만 배경음악. 20초·5컷 기준 예상 50 + 1.6 = 51.6 → 52, 한도는 팀 합의 전체 55(`TOTAL_CREDIT_LIMIT`).
+- 품질 보고서(`*.qa.json`): `jobs`(앞·뒷부분 영상 작업 ID, 내레이션 작업 ID), `production`, `credits`(total·total_exact·video·other·거래 항목, `attribution: time_window_not_job_id`).
+- `AdScript.credit_limit`은 그대로 '이 작업에 승인한 총 크레딧 한도'다. 내레이션을 켜면 그 비용도 포함한다.

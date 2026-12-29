@@ -29,6 +29,7 @@ from app.shared.schemas import VideoRequest, VideoResult
 from app.video.comparison import COMPARISON_WINDOW, prepare_comparison
 from app.video.narration import (DEFAULT_ENGINE, DEFAULT_VOICE, mix, music_params, narration_lines, prepare_clip,
                                  schedule, tts_params)
+from app.video.production import Production, approved_tag
 from app.video.overlay import (END_FADE, SIZES, WIDTH, caption_layers, fits, edge_color, end_card_layer, end_text_layers, render,
                                tools)
 from app.video.quality import check as quality_check, concat, final_check, last_frame, write_report
@@ -174,7 +175,8 @@ class HiggsfieldVideo:
                  voice: str | None = DEFAULT_VOICE, voice_engine: str = DEFAULT_ENGINE, music: bool = True,
                  poll_wait: float = 0, poll_interval: float = 20, sleep: Callable[[float], None] = time.sleep,
                  resolution: str = "720p", split_at: int | None = 10, check_start_image: bool = True,
-                 chain: bool = True, chain_wait: float = 900, measure_credits: bool = False):
+                 chain: bool = True, chain_wait: float = 900, measure_credits: bool = False,
+                 approved_production: bool = False):
         if resolution not in SIZES:
             raise ValueError(f"해상도는 {sorted(SIZES)} 중 하나")
         self.mcp = mcp or HiggsfieldMcp()
@@ -183,6 +185,7 @@ class HiggsfieldVideo:
         self.status_attempts = status_attempts
         self._submitted: dict[str, VideoResult] = {}
         self._estimated: dict[str, int] = {}
+        self._scripts: dict = {}
         self._overlays = {}
         self._voices: dict[str, list[tuple[int | None, str]]] = {}  # op → [(컷 시작, 음성 job)], 음악은 (None, job)
         # 기본은 자막 대신 여성 내레이션(팀 결정 12/28). captions=True면 컷별 자막을 화면에 넣는다.
@@ -190,6 +193,8 @@ class HiggsfieldVideo:
         self.voice = voice
         self.voice_engine = voice_engine
         self.music = music  # 내레이션과 함께 처음부터 깔리는 배경음악(약 3크레딧)
+        # True면 승인 대본의 제작 조건 태그가 이 서비스 설정(음성·엔진·음악·자막)과 같을 때만 제출한다.
+        self.approved_production = approved_production
         # 그래프 poll_video는 대기 없이 최대 3번 조회한다(MAX_POLLS). 실제 생성은 5~6분 걸리므로
         # 실연동에서는 poll_wait(예: 600초)를 주어 한 번의 조회 안에서 poll_interval마다 다시 확인한다.
         # 조회 전용이라 이 대기 중에도 새 생성 요청은 보내지 않는다.
@@ -310,6 +315,14 @@ class HiggsfieldVideo:
         """HITL 3 승인 요청(VideoRequest 검증 통과)만 받는다. 한 번만 보내고 재시도하지 않는다."""
         if request.operation_id in self._submitted:
             return self._submitted[request.operation_id]
+        if self.approved_production:
+            expected = Production(self.voice, self.voice_engine, self.music, self.captions).tag()
+            if approved_tag(request.approved_script.script.scenes[-1].description) != expected:
+                # 사람이 승인한 제작 조건과 다르다: 음성·영상 요청 전에 멈춘다(조건 변경은 HITL 3 재승인).
+                self._submitted[request.operation_id] = VideoResult(
+                    operation_id=request.operation_id, video_version=request.video_version,
+                    status="FAILED", error_code="PRODUCTION_NOT_APPROVED")
+                return self._submitted[request.operation_id]
         parts = self.build_parts(request)
         if len(parts) > 1:
             tools()  # 이어 붙이기에 ffmpeg 필요: 없으면 비용 전에 멈춘다
@@ -346,6 +359,7 @@ class HiggsfieldVideo:
             "size": size if layers else None, "duration": float(script.duration_seconds),
             "comparison": COMPARISON_WINDOW if card else None, "voice": bool(self.voice), "narration": []}
         self._estimated[request.operation_id] = request.approved_script.script.estimated_credits
+        self._scripts[request.operation_id] = script
         if self.measure_credits:
             self._spend_marks[request.operation_id] = self._spend_mark()
         if self.voice:
@@ -454,6 +468,11 @@ class HiggsfieldVideo:
             if voices:
                 sha = self._narrate(path, voices, operation_id)
             self._final_quality(operation_id, path, report)
+            jobs = self._voices.get(operation_id, [])
+            self._add_report(path, {"jobs": {"video": tasks, "narration": [j for s, j in jobs if s is not None],
+                                             "music": [j for s, j in jobs if s is None]},
+                                    "production": approved_tag(self._scripts[operation_id].scenes[-1].description)
+                                    if operation_id in self._scripts else None})
             used = self._estimated.get(operation_id)
             if self.measure_credits:
                 spent = self._spent(operation_id)
@@ -648,10 +667,13 @@ class HiggsfieldVideo:
             return None
         if video <= 0:
             return None   # 완료됐는데 영상 지출이 없다: 아직 반영 전이거나 이름이 달라 확인 불가
-        return {"total": math.ceil(round(video + other, 2)), "video": math.ceil(round(video, 2)),
+        return {"total": math.ceil(round(video + other, 2)), "total_exact": round(video + other, 2),
+                "video": math.ceil(round(video, 2)),
                 "video_exact": round(video, 2), "other": round(other, 2),
                 "items": [{k: i.get(k) for k in ("display_name", "credits", "action", "created_at")} for i in new],
-                "basis": "Higgsfield transactions after submit"}
+                "basis": "Higgsfield transactions after submit",
+                # 거래 내역에는 작업 ID가 없다. 제출 직전 기준점 이후 시간 구간 합계라 다른 생성이 섞이면 틀린다.
+                "attribution": "time_window_not_job_id"}
 
     def _voice_urls(self, operation_id: str):
         """음성 job들의 결과 주소 [(컷 시작, url)]. 아직이면 'PROCESSING', 실패면 'FAILED', 음성 없음이면 []."""

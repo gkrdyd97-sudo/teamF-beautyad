@@ -19,6 +19,14 @@ class CancelRequest(BaseModel):
     request_id:str=Field(min_length=1,max_length=160)
     reason:str=Field(min_length=1,max_length=2000)
 
+class CostConfirmation(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    request_id:str=Field(min_length=1,max_length=160)
+    operation_id:str=Field(min_length=1,max_length=200)
+    video_sha256:str=Field(pattern=r"^[a-f0-9]{64}$")
+    used_credits_exact:float=Field(ge=0,le=10000)
+    evidence:str=Field(min_length=1,max_length=4000)
+
 class CreateJobRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     request_id:str=Field(min_length=1,max_length=160)
@@ -146,6 +154,22 @@ def create_app(workflow=None, *, background=False, allow_publication=True, requi
                              lambda:flow.reconcile(job_id,actor),approver_only=True)
         except KeyError as exc: raise HTTPException(404,"job not found") from exc
         except ValueError as exc: raise HTTPException(409,str(exc)) from exc
+    @app.post("/jobs/{job_id}/cost-confirmation",status_code=202)
+    def confirm_cost(job_id:str,body:CostConfirmation):
+        """검토자가 실제 비용을 확인한 뒤 같은 영상으로 HITL4 대기로 이동. 영상 재생성·승인·게시는 하지 않는다."""
+        def apply():
+            try:
+                if flow.mode!="mock":
+                    cost_pending_file(flow.snapshot(job_id),artifact_root)   # 디스크 영상 hash까지 확인
+                return flow.confirm_cost(job_id,actor,body.request_id,body.operation_id,body.video_sha256,
+                                         body.used_credits_exact,body.evidence)
+            except KeyError as exc: raise HTTPException(404,"job not found") from exc
+            except (ValueError,OSError) as exc: raise HTTPException(409,str(exc)) from exc
+        try:
+            return dispatch(body.request_id,{"route":"cost","job_id":job_id,"actor":actor,
+                            "body":body.model_dump(mode="json")},apply,approver_only=True)
+        except KeyError as exc: raise HTTPException(404,"job not found") from exc
+        except (ValueError,OSError) as exc: raise HTTPException(409,str(exc)) from exc
     @app.get("/jobs/{job_id}/review/video")
     def preview(job_id:str):
         try: return FileResponse(read(lambda:review_file(flow.snapshot(job_id),artifact_root)),media_type="video/mp4",headers={"Cache-Control":"no-store"})

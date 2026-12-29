@@ -345,6 +345,23 @@ class CreativeServiceTest(unittest.TestCase):
             BeautyCreative(llm=lambda *_: PLAN, audio_credits=AUDIO_CREDITS).generate_script(
                 PRODUCT, FEATURES, verified_images=IMAGES, version=1)
 
+    def test_production_terms_and_cost_breakdown_are_in_approved_script(self):
+        from app.creative.service import BeautyCreative
+        from app.shared.contracts import content_hash
+        from app.video.production import Production, approved_tag
+        prod = Production("c25f78a0-714e-42af-8da3-a399cef94968", "seed_audio_1_5", False, True)
+        script = BeautyCreative(llm=lambda *_: PLAN, production=prod, credit_limit=52).generate_script(
+            PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertEqual((script.estimated_credits, script.credit_limit), (52, 52))
+        last = script.scenes[-1].description
+        self.assertEqual(approved_tag(last), prod.tag())
+        for text in ("내레이션 Hana · Seed Audio 1.5", "배경음악 없음", "자막 있음", "영상 50", "내레이션 1.6", "= 51.6 → 52"):
+            self.assertIn(text, last)
+        self.assertNotIn("production", last.rsplit("| 자막:", 1)[1])   # 화면 자막에는 나오지 않음
+        other = BeautyCreative(llm=lambda *_: PLAN, production=Production(None, "seed_audio_1_5", False, True),
+                               credit_limit=52).generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1)
+        self.assertNotEqual(content_hash(script), content_hash(other))   # 조건이 바뀌면 승인 대상 hash도 바뀜
+
     def test_input_sends_only_approved_claims(self):
         svc, llm = self.make(PLAN)
         svc.generate_script(PRODUCT, FEATURES, verified_images=IMAGES, version=1, feedback="더 밝게")

@@ -20,6 +20,7 @@ import httpx
 from app.creative.effects import DURATIONS, apply_effect, comparison_for, select_effect
 from app.creative.product_form import detect as detect_form
 from app.shared.schemas import AdScript, Product, Scene, VerifiedFeature, VerifiedImage
+from app.video.production import Production
 from app.video.service import check_production
 
 LlmFn = Callable[[str, str], dict[str, Any]]
@@ -310,13 +311,15 @@ class BeautyCreative:
     def __init__(self, llm: LlmFn | None = None, *, duration: int = 20, scene_count: int = 5,
                  aspect_ratio: str = "9:16", provider_model: str = "kling4_0",
                  credits_per_second: float = 2.5, credit_limit: int = 50, max_attempts: int = 2,
-                 allow_comparison: bool = True, audio_credits: float = 0):
+                 allow_comparison: bool = True, audio_credits: float = 0, production: Production | None = None):
         self.llm = llm or openai_llm()
         self.duration, self.scene_count, self.aspect_ratio = duration, scene_count, aspect_ratio
         self.provider_model = provider_model
         self.credits_per_second, self.credit_limit = credits_per_second, credit_limit
         # 음성·배경음악을 같이 만들면 그 비용도 HITL 3에서 승인하는 예상 크레딧에 넣는다(AUDIO_CREDITS 참고).
         self.audio_credits = audio_credits
+        # 제작 조건(내레이션·음악·자막): 비용을 예상에 넣고 조건 태그를 마지막 컷 설명에 남겨 HITL 3에서 함께 승인한다.
+        self.production = production
         self.max_attempts = max_attempts
         # 승인된 비교 사진(설명도·전후 사진)은 기본으로 넣는다. 필요하면 False로 끈다.
         self.allow_comparison = allow_comparison
@@ -341,7 +344,8 @@ class BeautyCreative:
             raise ValueError("해당 상품의 승인 이미지 없음")
         # 3단계: HITL 3 전에 제작 조건(모델·길이·비율)과 예상 비용을 먼저 확인한다.
         check_production(self.provider_model, self.duration, self.aspect_ratio)
-        estimated = math.ceil(self.duration * self.credits_per_second + self.audio_credits)
+        audio = self.audio_credits + (self.production.audio_credits(self.scene_count) if self.production else 0)
+        estimated = math.ceil(round(self.duration * self.credits_per_second + audio, 2))
         if estimated > self.credit_limit:
             raise ValueError(f"예상 크레딧 {estimated}가 한도 {self.credit_limit} 초과")
 
@@ -404,6 +408,9 @@ class BeautyCreative:
                                    f"(광고 문구에서 뺀 승인 특징: {', '.join(held)} · 금지·인증 필요 표현)")
         # 제형·부위는 상품명·특징 단어로 추정한 값이라 HITL 3에서 사람이 확인하도록 남긴다.
         last["description"] = f"{last['description'].strip()} ({form.summary})"
+        if self.production:
+            last["description"] = (f"{last['description'].strip()} {self.production.tag()} "
+                                   f"({self.production.summary(self.duration, self.scene_count, self.credits_per_second)})")
         return AdScript(
             product_id=product.product_id, version=version,
             target=str(plan.get("target") or "20대 여성").strip(),
