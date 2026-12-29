@@ -1,0 +1,12 @@
+{
+  "proposal_only": true,
+  "not_a_runtime_request": true,
+  "product_id": "MOCK-P001",
+  "brand_context": {"brand_name": "가상 브랜드", "volume": "50mL", "evidence_ids": ["E001"]},
+  "product_image_ids": ["IMG001"],
+  "model_face_asset": {"asset_id": "MODEL-PROPOSED-001", "rights_status": "unknown", "approval_required": true},
+  "comparison": {"kind": "illustration", "original_url": "https://example.com/mock-comparison.png",
+    "evidence_ids": [], "original_annotation": "가상 설명도", "rights_status": "internal_only"},
+  "template_decision_required": ["5cuts", "6segments"],
+  "credit_usage_basis": "estimate_not_billing"
+}

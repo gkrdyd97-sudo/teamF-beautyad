@@ -19,11 +19,15 @@ class WorkflowState(TypedDict,total=False):
     review: dict | None
     review_seq: int
     decision: dict | None
+    last_decision: dict | None
     feedback: str
     reselect_count: int
     analysis_count: int
     script_revision_count: int
     poll_count: int
+    poll_started_at: float
+    credit_usage_basis: str
+    recovery: list[dict]
     publication: dict
     final_result: dict
     error: str

@@ -36,3 +36,4 @@ assets/fonts/*
 *.db-wal
 *.db-shm
 *.db-journal
+*.db.runtime.lock

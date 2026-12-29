@@ -1,5 +1,13 @@
 # Runbook (Mock 기준 / 실제 서비스 확장 필수)
 
+## C 통합 브랜치의 안전 대조
+승인 응답 영수증만 누락된 경우 approver 토큰으로 POST /jobs/{id}/reconcile을 호출한다.
+checkpoint의 last_decision이 원장과 정확히 일치하고 다음 gate/종료 상태이면 영수증만 확정한다.
+원장만 저장되고 원래 gate에 그대로 있으면 기록된 승인자/검토 ID/hash를 검증한 뒤 재개한다.
+분석·영상 제출 등 중간 노드에서 멈춘 상태는 자동 재실행하지 않는다.
+PostgreSQL 사용 시 같은 업무 DB 및 checkpointer DB를 유지한다. 배포 간 adapter/목적지도 확인한다.
+보상 실패 응답의 payload.recovery 및 operations를 보고 잔여 객체를 확인한다.
+
 ## 정상 중단·재시작
 승인 대기 Job ID를 저장한다. 같은 WORKFLOW_DB_PATH와 CHECKPOINT_DB_PATH로 서버를 재시작한다. GET /jobs/{id}에서 활성 review 확인 후 해당 ID/hash로 승인.
 업무 DB와 checkpointer 중 하나만 제거/초기화하지 않는다. 자동 재개되지 않는 실행을 임의 승인 처리하지 않는다.

@@ -68,4 +68,7 @@ flowchart TD
 
 ## ID와 상태
 job_id = thread_id. request_id는 Trigger 및 승인 요청마다 고유하며 같은 논리 요청에서는 재사용. review_id 및 target_hash는 검토 버전 고정. operation_id는 job_id + 작업 종류 + 버전. DB는 업무 기록·누적 상품·외부 작업 장부·승인, Checkpointer는 실행 State/다음 Node.
-Mock에서는 SQLite 파일 2개를 활용한다. PostgreSQL 업무 저장소 및 PostgresSaver 전환은 C 후속 작업. 단일 프로세스의 잠금만 보장하며 비정상 종료 후 승인 원장과 checkpoint 불일치 시 수동 확인.
+기본 Mock은 SQLite 파일 2개를 활용한다. C 통합 브랜치는 PostgreSQL 업무 저장소 및 공식 PostgresSaver도 선택 지원한다.
+SQLite 파일 잠금 또는 PostgreSQL advisory lock으로 실행을 직렬화한다. 비정상 종료 후 원장과 checkpoint를
+대조하는 /reconcile은 이미 반영된 결정 또는 원래 승인 gate에서만 복구한다. 불명확한 중간 노드는 수동 확인한다.
+실행 방법과 현재 한계는 c-integration.md를 참고한다.

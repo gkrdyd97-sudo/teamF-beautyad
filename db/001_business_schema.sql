@@ -1,4 +1,4 @@
--- PostgreSQL 마이그레이션 초안. 현재 Mock 런타임은 SQLite이며 이 DDL은 실행 검증 전.
+-- C 업무 migration 001. PostgreSQLStore가 checksum과 적용 이력을 관리한다.
 CREATE TABLE IF NOT EXISTS jobs (
     job_id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
     args JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
