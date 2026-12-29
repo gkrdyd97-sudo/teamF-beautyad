@@ -40,16 +40,23 @@ BANNED_PHRASES = (
 )
 # 기능성 인증 근거가 승인 특징에 있을 때만 허용되는 표현.
 CERTIFIED_ONLY = ("미백", "주름", "자외선")
-# '개선'은 식약처 기능성 화장품(주름 개선 등)이면 쓸 수 있다. 승인 특징에 '기능성'과 함께 있을 때만 허용한다.
+# '개선'은 식약처 기능성 화장품(주름 개선 등)이면 쓸 수 있다. 기능성 인증 근거가 승인 특징에 있을 때만 허용한다.
 IMPROVE, FUNCTIONAL = "개선", "기능성"
+# A 수집은 인증을 'FUNC-주름' 특징('기능성 인증: 주름')으로 넘긴다. '기능성 인증: 해당 없음'은 인증이 아니다.
+CERTIFIED_CLAIM = re.compile(r"기능성\s*인증\s*[:：]\s*(미백|주름|자외선)")
 
 
-def ad_safe(claim: str) -> bool:
+def functional(claims) -> bool:
+    """승인 특징 중 기능성 인증 근거가 있는지. A 형식(기능성 인증: 주름) 또는 '기능성'과 '개선'이 함께 적힌 인증 문구."""
+    return any(CERTIFIED_CLAIM.search(c) or (FUNCTIONAL in c and IMPROVE in c) for c in claims)
+
+
+def ad_safe(claim: str, certified: bool = False) -> bool:
     """승인 특징 문장을 광고 문구 재료로 넘겨도 되는지. 수집 원문을 그대로 옮긴 특징에는 금지 표현이 있을 수 있다."""
     lowered = claim.lower()
     if any(p.lower() in lowered for p in BANNED_PHRASES):
         return False
-    return IMPROVE not in claim or FUNCTIONAL in claim
+    return IMPROVE not in claim or certified or functional([claim])
 
 # 첫 컷이 정지 사진처럼 나오지 않게 항상 붙인다.
 HOOK_MOTION = "She is already moving from the very first frame; no static pose or frozen still."
@@ -255,7 +262,7 @@ def validate_plan(plan: dict[str, Any], verified: list[VerifiedFeature], *, dura
     for word in CERTIFIED_ONLY:
         if word in korean and word not in claims:
             errors.append(f"인증 근거 없는 표현: {word}")
-    if IMPROVE in korean and not any(IMPROVE in f.claim and FUNCTIONAL in f.claim for f in verified):
+    if IMPROVE in korean and not functional([f.claim for f in verified]):
         errors.append(f"인증 근거 없는 표현: {IMPROVE}")
     for i, s in enumerate(scenes, 1):
         prompt = str(s.get("video_prompt", "")).strip()
@@ -314,7 +321,8 @@ class BeautyCreative:
                         previous: AdScript | None = None) -> AdScript:
         verified = [f for f in verified if f.product_id == product.product_id]
         # 금지·인증 필요 표현이 든 특징은 대본 재료에서 뺀다. 넘기면 LLM이 그대로 옮겨 써서 대본 검사에 계속 걸린다.
-        held = [f.feature_id for f in verified if not ad_safe(f.claim)]
+        certified = functional([f.claim for f in verified])
+        held = [f.feature_id for f in verified if not ad_safe(f.claim, certified)]
         if held and len(held) == len(verified):
             raise ValueError(f"광고 문구로 쓸 수 있는 승인 특징 없음(금지·인증 필요 표현만 있음: {', '.join(held)})")
         verified = [f for f in verified if f.feature_id not in held]
