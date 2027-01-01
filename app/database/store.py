@@ -1,11 +1,13 @@
 """로컬 Mock용 SQLite 업무 DB. 그래프 체크포인트와 별도 저장.
-단일 프로세스 전용. SQL은 매개변수 바인딩. 실제 외부 변경 없음.
+Workflow guard는 같은 파일 DB의 프로세스를 직렬화한다. SQL은 바인딩. 실제 외부 변경 없음.
 """
 import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import RLock
+from pathlib import Path
+from .locking import locked_file
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -19,6 +21,8 @@ class SQLiteStore:
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.lock = RLock()
+        self.path = str(path)
+        self._guard_depth = 0
         self.connection.executescript("""
         CREATE TABLE IF NOT EXISTS jobs(
           job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -69,6 +73,29 @@ class SQLiteStore:
 
     def get_job(self, job_id):
         return self.row("SELECT * FROM jobs WHERE job_id=?", (job_id,))
+
+    @contextmanager
+    def guard(self):
+        """동일 DB를 사용하는 프로세스를 직렬화. checkpoint와의 원자성은 별도다."""
+        with self.lock:
+            if self._guard_depth or self.path == ":memory:":
+                yield
+                return
+            with locked_file(self.path + ".runtime.lock"):
+                self._guard_depth += 1
+                try:
+                    yield
+                finally:
+                    self._guard_depth -= 1
+
+    def list_jobs(self, limit=100):
+        return self.rows("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
+
+    def claim_operation(self, operation_id, job_id, kind, payload):
+        with self.tx():
+            cur = self.connection.execute("INSERT OR IGNORE INTO operations VALUES (?,?,?,?,?,?)",
+                (operation_id, job_id, kind, "REQUESTED", dump(payload), utc_now()))
+            return cur.rowcount == 1
 
     def get_or_create_job(self, job_id, request_id, args):
         with self.tx():

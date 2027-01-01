@@ -2,6 +2,7 @@
 승인 노드는 interrupt만 수행, 모든 부수 효과는 별도 노드.
 """
 from datetime import datetime, timezone
+import time
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt
 from app.shared.schemas import (Product, Candidate, VerifiedFeature, VerifiedImage,
@@ -9,6 +10,7 @@ from app.shared.schemas import (Product, Candidate, VerifiedFeature, VerifiedIma
 from app.shared.contracts import (content_hash, candidate_hash, verify_analysis_selection,
     validate_script_features, validate_script_images, validate_approved_script, video_operation_id)
 from .state import WorkflowState
+from app.integrations.errors import ConfirmedNoWrite
 
 MAX_RESELECT=3
 MAX_ANALYSIS=3
@@ -29,12 +31,19 @@ def decision(s):
     return ReviewRequest.model_validate(data["request"]),ApprovalRecord.model_validate(data["record"])
 def waiting(state):
     value=interrupt(state["review"])
-    return {"decision":value,"review":None}
+    return {"decision":value,"last_decision":value,"review":None}
 
 def route_action(s): return s["decision"]["request"]["action"]
 def finished(s): return s["status"] in {"FAILED","MANUAL_REQUIRED","NO_NEW_PRODUCTS","REJECTED","COMPENSATED","SUCCEEDED"}
 
-def build_graph(store, collection, creative, video, publication, checkpointer):
+def storage_plan_for(publication):
+    return (publication.storage_plan() if hasattr(publication,"storage_plan") else
+            {"drive":"configured-test-folder","sheets":"configured-test-sheet","slack":"configured-test-channel"})
+
+def build_graph(store, collection, creative, video, publication, checkpointer, *, mode="mock",
+                poll_interval=0, poll_deadline=600, usage_basis="mock"):
+    storage_plan=storage_plan_for(publication)
+    verified_status="VERIFIED_MOCK" if mode=="mock" else "VERIFIED_EXTERNAL"
     def event(s, action, outcome, details=None):
         store.audit(s["job_id"],action,outcome,details or {})
 
@@ -80,13 +89,24 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             if candidate.detail.product.source!=product.source or candidate.detail.product.product_id!=product.product_id:
                 raise ValueError("선택 상품 불일치")
             if s["input"]["fault"]=="bad_analysis": raise ValueError("injected_bad_analysis")
-            if not candidate.detail.images: raise ValueError("선택 가능한 이미지 없음")
-            if any(not i.evidence_ids for i in candidate.detail.images): raise ValueError("이미지 근거 누락")
+            if candidate.detail.product != product: raise ValueError("선택 상품 메타데이터 변경")
+            if not candidate.detail.images or any(not i.evidence_ids for i in candidate.detail.images):
+                event(s,"ANALYZE","REVIEW_REQUIRED",{"attempt":count})
+                return make_review(s,"analysis",model(candidate),"WAITING_ANALYSIS",analysis=model(candidate),
+                                   analysis_count=count,error="analysis_images_need_human_review")
             event(s,"ANALYZE","MOCK_OK",{"attempt":count})
             return make_review(s,"analysis",model(candidate),"WAITING_ANALYSIS",analysis=model(candidate),analysis_count=count)
         except Exception as exc:
             event(s,"ANALYZE","FAILED",{"type":type(exc).__name__})
-            return stop("FAILED","analysis_validation_or_error") | {"analysis_count":count}
+            if s["input"]["fault"]=="bad_analysis":
+                return stop("FAILED","analysis_validation_or_error") | {"analysis_count":count}
+            # 형식이 불완전한 분석도 사람이 재분석/상품 변경/취소를 선택할 수 있다.
+            target={"product":s["selected_product"],"analysis_unavailable":True,"error_code":type(exc).__name__}
+            seq=s.get("review_seq",0)+1
+            return {"status":"WAITING_ANALYSIS","analysis":None,"analysis_count":count,"decision":None,
+                    "error":"analysis_requires_reanalysis","review_seq":seq,
+                    "review":{"review_id":f"{s['job_id']}:analysis:{seq}","stage":"analysis",
+                              "target_hash":content_hash(target),"target":target}}
     def feedback(s):
         req,_=decision(s)
         return {"feedback":req.feedback or ""}
@@ -136,7 +156,7 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             verified_features=[VerifiedFeature.model_validate(x) for x in s["verified_features"]],
             verified_images=[VerifiedImage.model_validate(x) for x in s["verified_images"]])
         return {"approved_script":model(approved),"video_request":model(request),"video_version":version,
-                "status":"VIDEO_SUBMITTING","poll_count":0}
+                "status":"VIDEO_SUBMITTING","poll_count":0,"poll_started_at":time.time()}
 
     def valid_video(result,req):
         result=VideoResult.model_validate(model(result))
@@ -155,7 +175,8 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             if old:
                 result=valid_video(VideoResult.model_validate(old["payload"]),req)
             else:
-                store.record_operation(req.operation_id,s["job_id"],"video","REQUESTED",{"request":model(req)})
+                if not store.claim_operation(req.operation_id,s["job_id"],"video",{"request":model(req)}):
+                    return stop("MANUAL_REQUIRED","video_claim_conflict")
                 if s["input"]["fault"]=="video_timeout": raise TimeoutError("injected")
                 result=valid_video(video.submit_video(req),req)
                 store.record_operation(req.operation_id,s["job_id"],"video",result.status,model(result))
@@ -172,17 +193,24 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             result=VideoResult.model_validate(old["payload"])
             if result.status=="PROCESSING":
                 if count>MAX_POLLS: return stop("MANUAL_REQUIRED","video_poll_limit")
+                if time.time()-s.get("poll_started_at",time.time())>=poll_deadline:
+                    return stop("MANUAL_REQUIRED","video_poll_deadline")
+                if poll_interval: time.sleep(min(poll_interval,10))
                 result=valid_video(video.get_video_status(req.operation_id,result.provider_task_id,req.video_version),req)
+                if result.provider_task_id!=s["video_result"].get("provider_task_id"):
+                    raise ValueError("조회한 외부 영상 ID가 변경됨")
                 store.record_operation(req.operation_id,s["job_id"],"video",result.status,model(result))
             event(s,"VIDEO_POLL",result.status,{"provider_task_id":result.provider_task_id,"poll_count":count,
                                                 "used_credits":result.used_credits})
-            update={"video_result":model(result),"poll_count":count}
+            update={"video_result":model(result),"poll_count":count,"credit_usage_basis":usage_basis}
             if result.status=="PROCESSING": return update
             if result.status!="COMPLETED":
                 return update | stop("FAILED" if result.status=="FAILED" else "MANUAL_REQUIRED","video_"+result.status.lower())
             if result.used_credits is None: return update | stop("MANUAL_REQUIRED","missing_credit_usage")
             history=[v for v in s.get("video_history",[]) if v["operation_id"]!=result.operation_id]+[model(result)]
-            target={"video":model(result),"storage_plan":{"drive":"configured-test-folder","sheets":"configured-test-sheet","slack":"configured-test-channel"}}
+            if mode!="mock" and usage_basis!="provider_verified":
+                return update | {"video_history":history} | stop("MANUAL_REQUIRED","credit_usage_unverified")
+            target={"video":model(result),"storage_plan":storage_plan}
             return make_review(s,"video",target,"WAITING_VIDEO_APPROVAL",video_history=history,**update)
         except Exception as exc:
             event(s,"VIDEO_POLL","UNKNOWN",{"type":type(exc).__name__})
@@ -196,7 +224,7 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
         # 마지막 검토 snapshot은 exact video + storage plan에 묶인다.
         if record.stage!="video" or req.action!="approve": raise ValueError("HITL4 승인 필요")
         video_result=VideoResult.model_validate(s["video_result"])
-        target={"video":model(video_result),"storage_plan":{"drive":"configured-test-folder","sheets":"configured-test-sheet","slack":"configured-test-channel"}}
+        target={"video":model(video_result),"storage_plan":storage_plan}
         if record.target_hash!=content_hash(target): raise ValueError("영상 또는 저장 계획 변경")
         return {"status":"SAVING","publication":{}}
 
@@ -210,10 +238,13 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             existing=verify(oid)
             if previous and not existing and previous["status"] in ("REQUESTED","UNKNOWN"):
                 return stop("MANUAL_REQUIRED",f"{kind}_outcome_unknown") | {"error":f"{kind}_outcome_unknown"}
+            if previous and previous["status"].startswith("COMPENSATED"):
+                return stop("MANUAL_REQUIRED",f"{kind}_already_compensated")
             if existing:
                 result=existing
             else:
-                store.record_operation(oid,s["job_id"],kind,"REQUESTED",{})
+                if not store.claim_operation(oid,s["job_id"],kind,{}):
+                    return stop("MANUAL_REQUIRED",f"{kind}_claim_conflict")
                 if kind=="sheets" and fault in ("sheets_fail","compensation_fail"):
                     store.record_operation(oid,s["job_id"],kind,"FAILED",{"error":"injected_confirmed_no_write"})
                     event(s,"EXTERNAL_WRITE","FAILED",{"kind":kind,"operation_id":oid})
@@ -242,27 +273,52 @@ def build_graph(store, collection, creative, video, publication, checkpointer):
             if not expected_ok or actual!=result:
                 store.record_operation(oid,s["job_id"],kind,"UNKNOWN",{})
                 return stop("MANUAL_REQUIRED",f"{kind}_verification_uncertain")
-            store.record_operation(oid,s["job_id"],kind,"VERIFIED_MOCK",actual)
-            event(s,"EXTERNAL_WRITE","VERIFIED_MOCK",{"kind":kind,"operation_id":oid,"external_id":actual.get("file_id") or actual.get("row_key") or actual.get("message_id")})
+            store.record_operation(oid,s["job_id"],kind,verified_status,actual)
+            event(s,"EXTERNAL_WRITE",verified_status,{"kind":kind,"operation_id":oid,"external_id":actual.get("file_id") or actual.get("row_key") or actual.get("message_id")})
             return {"publication":s.get("publication",{})|{kind:actual},"status":"SAVING"}
+        except ConfirmedNoWrite:
+            store.record_operation(oid,s["job_id"],kind,"FAILED",{"error":"confirmed_no_write"})
+            event(s,"EXTERNAL_WRITE","FAILED",{"kind":kind,"operation_id":oid})
+            return {"error":f"confirmed_{kind}_failure","status":"RECOVERING"}
         except Exception as exc:
             event(s,"EXTERNAL_WRITE","UNKNOWN",{"kind":kind,"type":type(exc).__name__})
             return stop("MANUAL_REQUIRED",f"{kind}_outcome_unknown")
 
     def recover(s):
-        # 테스트에서 Sheets 미기록이 확정된 경우에만 Drive 보상. Slack은 미실행.
-        if s.get("error")!="confirmed_sheets_failure": return stop("MANUAL_REQUIRED","unsafe_compensation")
-        oid=opid(s,"drive")
-        if s["input"]["fault"]=="compensation_fail":
-            event(s,"COMPENSATE","FAILED",{"operation_id":oid})
-            return stop("MANUAL_REQUIRED","drive_compensation_failed")
-        if publication.verify_sheet(opid(s,"sheets")) or publication.verify_slack(opid(s,"slack")):
-            return stop("MANUAL_REQUIRED","unexpected_external_changes")
-        if publication.compensate(oid) and publication.verify_drive(oid) is None:
-            store.record_operation(oid,s["job_id"],"drive","COMPENSATED_MOCK",s["publication"]["drive"])
-            event(s,"COMPENSATE","VERIFIED_MOCK",{"operation_id":oid})
-            return stop("COMPENSATED")
-        return stop("MANUAL_REQUIRED","compensation_verification_failed")
+        failed=next((k for k in ("drive","sheets","slack") if s.get("error")==f"confirmed_{k}_failure"),None)
+        if not failed: return stop("MANUAL_REQUIRED","unsafe_compensation")
+        verifies={"drive":publication.verify_drive,"sheets":publication.verify_sheet,"slack":publication.verify_slack}
+        confirmed=s.get("publication",{})
+        remaining=[]
+        compensated=set()
+        try:
+            for kind in ("drive","sheets","slack"):
+                actual=verifies[kind](opid(s,kind))
+                if actual!=confirmed.get(kind): return stop("MANUAL_REQUIRED","unexpected_external_changes")
+            for kind in reversed(("drive","sheets","slack")):
+                if kind not in confirmed: continue
+                oid=opid(s,kind)
+                try:
+                    if s["input"]["fault"]=="compensation_fail": raise RuntimeError("injected")
+                    # 보상도 별도 claim: 응답 유실 후 무조건 재삭제하지 않는다.
+                    if not store.claim_operation(oid+":compensate",s["job_id"],"compensate_"+kind,{"target":confirmed[kind]}):
+                        raise RuntimeError("compensation_claim_exists")
+                    if not publication.compensate(oid) or verifies[kind](oid) is not None:
+                        raise RuntimeError("compensation_not_verified")
+                    store.record_operation(oid,s["job_id"],kind,"COMPENSATED_MOCK" if mode=="mock" else "COMPENSATED",confirmed[kind])
+                    store.record_operation(oid+":compensate",s["job_id"],"compensate_"+kind,"VERIFIED",{})
+                    event(s,"COMPENSATE",verified_status,{"operation_id":oid})
+                    compensated.add(kind)
+                except Exception:
+                    # 시트 보상이 실패하면 시트가 가리키는 Drive 파일도 보존한다.
+                    remaining=[{"kind":k,"operation_id":opid(s,k),"object":confirmed[k]}
+                               for k in reversed(("drive","sheets","slack")) if k in confirmed and k not in compensated]
+                    break
+            if remaining:
+                return stop("MANUAL_REQUIRED","drive_compensation_failed" if failed=="sheets" else "compensation_failed") | {"recovery":remaining}
+            return stop("COMPENSATED" if confirmed else "FAILED")
+        except Exception:
+            return stop("MANUAL_REQUIRED","compensation_verification_failed")
     def finish(s):
         p=s["publication"]
         result=FinalResult(job_id=s["job_id"],product_id=s["selected_product"]["product_id"],
